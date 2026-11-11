@@ -237,6 +237,11 @@ router.patch('/occurrence', async (req, res) => {
   try {
     const { seriesKey, originMonth } = requireOccurrenceRef(req.body);
     const body = req.body || {};
+    // Correção opcional da recorrência da série, validada antes de qualquer gravação: ou tudo é salvo, ou nada.
+    const recurrenceChange = body.recurrence_change
+      ? parseRecurrenceChangeOrFail({ ...body.recurrence_change, month: originMonth })
+      : null;
+    let removed = 0;
     const row = await db.withTransaction(async (client) => {
       const current = await materializeOccurrence(client, req.session.userId, seriesKey, originMonth);
       if (isDeletedRow(current)) throw new HttpError(404, 'Lançamento não encontrado.');
@@ -273,9 +278,12 @@ router.patch('/occurrence', async (req, res) => {
         if (status !== current.status) next.paid_at = status === 'pago' ? nowIso() : null;
         next.status = status;
       }
-      return saveOccurrence(client, req.session.userId, next);
+      const saved = await saveOccurrence(client, req.session.userId, next);
+      if (!recurrenceChange) return saved;
+      removed = await applyRecurrenceChange(client, req.session.userId, seriesKey, recurrenceChange);
+      return firstRow(client, 'SELECT * FROM expense_occurrences WHERE id = $1 AND user_id = $2', [saved.id, req.session.userId]);
     });
-    return res.json({ ok: true, occurrence: row });
+    return res.json({ ok: true, occurrence: row, removed });
   } catch (error) {
     return sendError(res, error, 'Falha ao atualizar lançamento.');
   }
@@ -340,6 +348,52 @@ const getRecurringSeriesOrFail = async (client, userId, seriesKey, month) => {
   if (month < schedule.getStartMonth(series)) throw new HttpError(400, 'O mês informado é anterior ao início da despesa.');
   return series;
 };
+
+// Corrigir a recorrência da série (ex.: estava "Mensal" mas é "Parcelada", ou estava 1/6 mas é 1/5).
+// A regra (o que muda, o que é apagado) fica em schedule.planRecurrenceChange; aqui ela só é aplicada no banco.
+// Ocorrências pagas nunca são apagadas; futuras NÃO pagas que saem da nova programação são removidas.
+const applyRecurrenceChange = async (client, userId, seriesKey, change) => {
+  const series = await findSeries(client, userId, seriesKey);
+  if (!series) throw new HttpError(404, 'Despesa não encontrada.');
+  const occurrences = (await client.query(
+    'SELECT id, origin_month, status FROM expense_occurrences WHERE user_id = $1 AND series_key = $2',
+    [userId, seriesKey]
+  )).rows || [];
+
+  const { seriesPatch, deletes, relabels } = schedule.planRecurrenceChange(series, occurrences, change);
+  await client.query(
+    `UPDATE personal_expenses
+     SET recurrence = $1, installments = $2, is_fixed = $3, installments_start_month = $4
+     WHERE user_id = $5 AND entry_key = $6`,
+    [seriesPatch.recurrence, seriesPatch.installments, seriesPatch.is_fixed, seriesPatch.installments_start_month, userId, seriesKey]
+  );
+  for (const id of deletes) {
+    await client.query('DELETE FROM expense_occurrences WHERE id = $1 AND user_id = $2', [id, userId]);
+  }
+  for (const item of relabels) {
+    await client.query(
+      'UPDATE expense_occurrences SET installment_label = $1, recurrence = $2 WHERE id = $3 AND user_id = $4',
+      [item.installment_label, seriesPatch.recurrence, item.id, userId]
+    );
+  }
+  return deletes.length;
+};
+
+const parseRecurrenceChangeOrFail = (body) => {
+  const change = schedule.parseRecurrenceChange(body);
+  if (change.error) throw new HttpError(400, change.error);
+  return change;
+};
+
+router.patch('/series/:key', async (req, res) => {
+  try {
+    const change = parseRecurrenceChangeOrFail(req.body);
+    const removed = await db.withTransaction((client) => applyRecurrenceChange(client, req.session.userId, req.params.key, change));
+    return res.json({ ok: true, removed });
+  } catch (error) {
+    return sendError(res, error, 'Falha ao alterar a recorrência.');
+  }
+});
 
 // Encerrar recorrência: a programação para de gerar ocorrências depois do mês informado. Nada é apagado.
 router.post('/series/:key/end', async (req, res) => {

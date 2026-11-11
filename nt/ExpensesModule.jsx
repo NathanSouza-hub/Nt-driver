@@ -52,6 +52,12 @@ function ExpenseForm({ month, editing, categories, onCategoriesChange, onSaved, 
   const [newCategory, setNewCategory] = useState("");
   const [isAddingCategory, setIsAddingCategory] = useState(false);
 
+  // Parcelas atuais do lançamento em edição (ex.: "1/6" -> atual 1, total 6).
+  const editingInstallments = useMemo(() => {
+    const match = String(editing?.installment_label || "").match(/^(\d+)\s*\/\s*(\d+)$/);
+    return match ? { current: match[1], total: match[2] } : { current: "1", total: "" };
+  }, [editing]);
+
   useEffect(() => {
     if (editing) {
       setForm({
@@ -60,15 +66,15 @@ function ExpenseForm({ month, editing, categories, onCategoriesChange, onSaved, 
         due_date: editing.due_date,
         category: editing.category,
         recurrence: editing.recurrence,
-        installments_total: "",
-        installment_current: "1",
+        installments_total: editingInstallments.total,
+        installment_current: editingInstallments.current,
         status: editing.status,
         notes: editing.notes || "",
       });
     } else {
       setForm(createEmptyForm(month));
     }
-  }, [editing, month]);
+  }, [editing, editingInstallments, month]);
 
   const update = (name, value) => setForm((current) => ({ ...current, [name]: value }));
 
@@ -100,9 +106,28 @@ function ExpenseForm({ month, editing, categories, onCategoriesChange, onSaved, 
       return;
     }
 
+    // Mesmas regras do servidor, checadas antes de enviar qualquer coisa.
+    if (form.recurrence === "parcelada") {
+      const total = Number(form.installments_total);
+      const current = Number(form.installment_current || 1);
+      if (!Number.isInteger(total) || total < 2 || total > 360) {
+        showToast("Informe o total de parcelas (mínimo 2).", "error");
+        return;
+      }
+      if (!Number.isInteger(current) || current < 1 || current > total) {
+        showToast("Parcela atual inválida.", "error");
+        return;
+      }
+    }
+
     setIsSaving(true);
     try {
       if (editing) {
+        const recurrenceChanged = form.recurrence !== editing.recurrence
+          || (form.recurrence === "parcelada"
+            && (String(form.installments_total) !== editingInstallments.total
+              || String(form.installment_current) !== editingInstallments.current));
+        // Lançamento e recorrência vão na mesma requisição: o servidor grava tudo junto ou nada.
         await apiFetch("/api/expenses/occurrence", {
           method: "PATCH",
           body: JSON.stringify({
@@ -114,9 +139,19 @@ function ExpenseForm({ month, editing, categories, onCategoriesChange, onSaved, 
             category: form.category,
             status: form.status,
             notes: form.notes,
+            // Recorrência e parcelas pertencem à série: a correção vale para a despesa toda.
+            recurrence_change: recurrenceChanged
+              ? {
+                recurrence: form.recurrence,
+                installments_total: Number(form.installments_total),
+                installment_current: Number(form.installment_current || 1),
+              }
+              : undefined,
           }),
         });
-        showToast("Lançamento atualizado. Os outros meses não foram alterados.");
+        showToast(recurrenceChanged
+          ? "Lançamento e recorrência atualizados."
+          : "Lançamento atualizado. Os outros meses não foram alterados.");
       } else {
         await apiFetch("/api/expenses", {
           method: "POST",
@@ -209,13 +244,13 @@ function ExpenseForm({ month, editing, categories, onCategoriesChange, onSaved, 
         </div>
         <div className="area-field">
           <label htmlFor="expense-recurrence">Recorrência</label>
-          <select id="expense-recurrence" style={areaFieldStyle} value={form.recurrence} disabled={Boolean(editing)} onChange={(event) => update("recurrence", event.target.value)}>
+          <select id="expense-recurrence" style={areaFieldStyle} value={form.recurrence} onChange={(event) => update("recurrence", event.target.value)}>
             {RECURRENCE_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>{option.label}</option>
             ))}
           </select>
         </div>
-        {!editing && form.recurrence === "parcelada" ? (
+        {form.recurrence === "parcelada" ? (
           <>
             <div className="area-field">
               <label htmlFor="expense-installments-total">Total de parcelas</label>
@@ -256,6 +291,7 @@ function ExpenseForm({ month, editing, categories, onCategoriesChange, onSaved, 
         {editing ? (
           <p className="area-form-note">
             Recorrência: {getRecurrenceLabel(editing.recurrence)}{editing.installment_label ? ` (parcela ${editing.installment_label})` : ""}.
+            {" "}Mudar a recorrência ou as parcelas corrige a despesa inteira, não só este mês.
             {movesMonth ? ` O lançamento será movido para ${getMonthLabel(form.due_date.slice(0, 7))}.` : ""}
           </p>
         ) : null}

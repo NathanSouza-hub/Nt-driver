@@ -93,7 +93,7 @@ const getInstallmentLabel = (series, monthKey) => {
   if (getRecurrence(series) !== 'parcelada') return '';
   const parsed = parseInstallments(series.installments);
   const number = getInstallmentNumber(series, monthKey);
-  return parsed && number ? `${number}/${parsed.total}` : '';
+  return parsed && number >= 1 && number <= parsed.total ? `${number}/${parsed.total}` : '';
 };
 
 // A programação gera ocorrência neste mês?
@@ -197,6 +197,53 @@ const summarize = (items = []) => {
   return { total, paid, pending: roundMoney(total - paid), count: items.length };
 };
 
+// ---------- Correção da recorrência de uma série ----------
+// Valida o pedido de mudança. Retorna { error } ou { month, recurrence, installments, isFixed }.
+const parseRecurrenceChange = (body = {}) => {
+  const month = String(body.month || '');
+  const recurrence = String(body.recurrence || '').trim().toLowerCase();
+  if (!isMonthKey(month)) return { error: 'Mês inválido.' };
+  if (!RECURRENCES.includes(recurrence)) return { error: 'Recorrência inválida.' };
+
+  let installments = '';
+  if (recurrence === 'parcelada') {
+    const total = Number(body.installments_total);
+    const current = Number(body.installment_current || 1);
+    if (!Number.isInteger(total) || total < 2 || total > 360) return { error: 'Informe o total de parcelas (mínimo 2).' };
+    if (!Number.isInteger(current) || current < 1 || current > total) return { error: 'Parcela atual inválida.' };
+    installments = `${current}/${total}`;
+  }
+  // Campos legados mantidos coerentes para compatibilidade com telas antigas.
+  const isFixed = recurrence === 'mensal' ? true : recurrence === 'parcelada' ? null : false;
+  return { month, recurrence, installments, isFixed };
+};
+
+// Calcula o efeito da mudança sobre a série e suas ocorrências já individualizadas, sem tocar no banco.
+// O mês informado é o lançamento editado: em parceladas, ele vira a referência ("este mês é a parcela X de Y").
+// Ocorrências pagas nunca são apagadas; futuras não pagas que saem da nova programação são removidas.
+const planRecurrenceChange = (series, occurrences, change) => {
+  const { month, recurrence, installments, isFixed } = change;
+  const startMonth = recurrence === 'parcelada' ? month : (series.installments_start_month || null);
+  const updated = { ...series, recurrence, installments, is_fixed: isFixed, installments_start_month: startMonth };
+
+  const deletes = [];
+  const relabels = [];
+  for (const row of occurrences || []) {
+    const isPaid = row.status === 'pago';
+    if (row.origin_month > month && !isPaid && !isScheduledInMonth(updated, row.origin_month)) {
+      deletes.push(row.id);
+    } else {
+      relabels.push({ id: row.id, installment_label: getInstallmentLabel(updated, row.origin_month) || null });
+    }
+  }
+  return {
+    seriesPatch: { recurrence, installments, is_fixed: isFixed, installments_start_month: startMonth },
+    updated,
+    deletes,
+    relabels
+  };
+};
+
 module.exports = {
   RECURRENCES,
   isMonthKey,
@@ -214,5 +261,7 @@ module.exports = {
   isScheduledInMonth,
   buildOccurrenceFromSeries,
   buildMonthView,
-  summarize
+  summarize,
+  parseRecurrenceChange,
+  planRecurrenceChange
 };
