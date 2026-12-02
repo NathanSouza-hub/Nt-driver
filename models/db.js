@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const sqlite3 = require('sqlite3').verbose();
 const { Pool, types: pgTypes } = require('pg');
+const { migrateTikTokLegacy } = require('./tiktok-migration');
 
 // DATE (1082) volta como texto 'AAAA-MM-DD': sem conversão para UTC, a data nunca "volta um dia".
 // NUMERIC (1700) volta como número em vez de string.
@@ -1264,6 +1265,16 @@ const initSqliteDb = async () => {
 const initDb = async () => {
   if (isPostgres) await initPostgresDb();
   else await initSqliteDb();
+
+  // Planilha antiga do TikTok -> pagamentos. Se os totais não baterem, lança erro e o servidor não sobe
+  // (no Render o deploy anterior continua no ar e nenhum dado é alterado).
+  const tiktokMigration = await migrateTikTokLegacy({ query, withTransaction });
+  if (!tiktokMigration.skipped) {
+    console.log(`[tiktok] Planilha migrada para pagamentos: ${tiktokMigration.sellers} vendedor(es).`);
+    tiktokMigration.totals.forEach((item) => {
+      console.log(`[tiktok] usuário ${item.user_id} ${item.mes}: planilha R$ ${item.planilha.toFixed(2)} = pagamentos R$ ${item.migrado.toFixed(2)}`);
+    });
+  }
 
   const adminCountRow = await get('SELECT COUNT(*) AS count FROM users WHERE is_admin = TRUE');
   if (Number(adminCountRow?.count || 0) <= 0) {
