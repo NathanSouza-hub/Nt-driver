@@ -761,7 +761,7 @@ const initPostgresDb = async () => {
     CREATE TABLE IF NOT EXISTS tiktok_registros (
       id BIGSERIAL PRIMARY KEY,
       user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      vendedor_id BIGINT NOT NULL REFERENCES tiktok_vendedores(id) ON DELETE RESTRICT,
+      vendedor_id BIGINT NOT NULL REFERENCES tiktok_vendedores(id),
       data DATE NOT NULL,
       videos_postados INTEGER NOT NULL DEFAULT 0 CHECK (videos_postados >= 0),
       vendas INTEGER NOT NULL DEFAULT 0 CHECK (vendas >= 0),
@@ -778,7 +778,7 @@ const initPostgresDb = async () => {
     CREATE TABLE IF NOT EXISTS tiktok_pagamentos (
       id BIGSERIAL PRIMARY KEY,
       user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      vendedor_id BIGINT NOT NULL REFERENCES tiktok_vendedores(id) ON DELETE RESTRICT,
+      vendedor_id BIGINT NOT NULL REFERENCES tiktok_vendedores(id),
       data_recebimento DATE NOT NULL,
       valor NUMERIC(10,2) NOT NULL CHECK (valor >= 0),
       obs TEXT,
@@ -1134,7 +1134,7 @@ const initSqliteDb = async () => {
     CREATE TABLE IF NOT EXISTS tiktok_registros (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      vendedor_id INTEGER NOT NULL REFERENCES tiktok_vendedores(id) ON DELETE RESTRICT,
+      vendedor_id INTEGER NOT NULL REFERENCES tiktok_vendedores(id),
       data TEXT NOT NULL,
       videos_postados INTEGER NOT NULL DEFAULT 0 CHECK (videos_postados >= 0),
       vendas INTEGER NOT NULL DEFAULT 0 CHECK (vendas >= 0),
@@ -1150,7 +1150,7 @@ const initSqliteDb = async () => {
     CREATE TABLE IF NOT EXISTS tiktok_pagamentos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      vendedor_id INTEGER NOT NULL REFERENCES tiktok_vendedores(id) ON DELETE RESTRICT,
+      vendedor_id INTEGER NOT NULL REFERENCES tiktok_vendedores(id),
       data_recebimento TEXT NOT NULL,
       valor REAL NOT NULL CHECK (valor >= 0),
       obs TEXT,

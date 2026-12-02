@@ -621,6 +621,9 @@ router.post('/users/:id/reset-password', requireAdmin, async (req, res) => {
 const USER_DATA_TABLES = [
   { table: 'old_debt_payments', label: 'Pagamentos de dívidas antigas', financial: true },
   { table: 'old_debts', label: 'Dívidas antigas', financial: true },
+  { table: 'tiktok_registros', label: 'Desempenho TikTok', financial: false },
+  { table: 'tiktok_pagamentos', label: 'Pagamentos TikTok', financial: true },
+  { table: 'tiktok_vendedores', label: 'Vendedores TikTok Shop', financial: false },
   { table: 'tiktok_sales', label: 'Vendas TikTok', financial: true },
   { table: 'tiktok_expenses', label: 'Despesas TikTok', financial: true },
   { table: 'tiktok_sellers', label: 'Vendedores TikTok', financial: false },
