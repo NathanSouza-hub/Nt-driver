@@ -1,7 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 const sqlite3 = require('sqlite3').verbose();
-const { Pool } = require('pg');
+const { Pool, types: pgTypes } = require('pg');
+
+// DATE (1082) volta como texto 'AAAA-MM-DD': sem conversão para UTC, a data nunca "volta um dia".
+// NUMERIC (1700) volta como número em vez de string.
+pgTypes.setTypeParser(1082, (value) => value);
+pgTypes.setTypeParser(1700, (value) => (value === null ? null : Number(value)));
 
 const DATABASE_URL = process.env.DATABASE_URL || '';
 const explicitDialect = String(process.env.DB_CLIENT || '').trim().toLowerCase();
@@ -737,6 +742,53 @@ const initPostgresDb = async () => {
   await query('CREATE INDEX IF NOT EXISTS idx_tiktok_sales_user_date ON tiktok_sales(user_id, date)');
   await query('CREATE INDEX IF NOT EXISTS idx_tiktok_expenses_user_date ON tiktok_expenses(user_id, date)');
 
+  // Módulo TikTok Shop: vendedores, desempenho diário (não é dinheiro) e pagamentos (o que caiu na conta).
+  // Somente tiktok_pagamentos entra como receita no Dashboard.
+  await query(`
+    CREATE TABLE IF NOT EXISTS tiktok_vendedores (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      nome TEXT NOT NULL,
+      cor TEXT NOT NULL DEFAULT '#2563eb',
+      ativo BOOLEAN NOT NULL DEFAULT TRUE,
+      legado_seller_id BIGINT,
+      criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (user_id, legado_seller_id)
+    )
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS tiktok_registros (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      vendedor_id BIGINT NOT NULL REFERENCES tiktok_vendedores(id) ON DELETE RESTRICT,
+      data DATE NOT NULL,
+      videos_postados INTEGER NOT NULL DEFAULT 0 CHECK (videos_postados >= 0),
+      vendas INTEGER NOT NULL DEFAULT 0 CHECK (vendas >= 0),
+      comissao_gerada NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (comissao_gerada >= 0),
+      gasto NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (gasto >= 0),
+      gasto_descricao TEXT,
+      obs TEXT,
+      criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (user_id, vendedor_id, data)
+    )
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS tiktok_pagamentos (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      vendedor_id BIGINT NOT NULL REFERENCES tiktok_vendedores(id) ON DELETE RESTRICT,
+      data_recebimento DATE NOT NULL,
+      valor NUMERIC(10,2) NOT NULL CHECK (valor >= 0),
+      obs TEXT,
+      legado_sale_id BIGINT UNIQUE,
+      criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await query('CREATE INDEX IF NOT EXISTS idx_tiktok_vendedores_user ON tiktok_vendedores(user_id, id)');
+  await query('CREATE INDEX IF NOT EXISTS idx_tiktok_registros_user_data ON tiktok_registros(user_id, data)');
+  await query('CREATE INDEX IF NOT EXISTS idx_tiktok_pagamentos_user_data ON tiktok_pagamentos(user_id, data_recebimento)');
+
   await query(`
     CREATE OR REPLACE FUNCTION set_personal_sheet_values_updated_at()
     RETURNS TRIGGER AS $$
@@ -1066,6 +1118,48 @@ const initSqliteDb = async () => {
     CREATE INDEX IF NOT EXISTS idx_tiktok_sellers_user ON tiktok_sellers(user_id, sort_order, id);
     CREATE INDEX IF NOT EXISTS idx_tiktok_sales_user_date ON tiktok_sales(user_id, date);
     CREATE INDEX IF NOT EXISTS idx_tiktok_expenses_user_date ON tiktok_expenses(user_id, date);
+
+    CREATE TABLE IF NOT EXISTS tiktok_vendedores (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      nome TEXT NOT NULL,
+      cor TEXT NOT NULL DEFAULT '#2563eb',
+      ativo INTEGER NOT NULL DEFAULT 1,
+      legado_seller_id INTEGER,
+      criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (user_id, legado_seller_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS tiktok_registros (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      vendedor_id INTEGER NOT NULL REFERENCES tiktok_vendedores(id) ON DELETE RESTRICT,
+      data TEXT NOT NULL,
+      videos_postados INTEGER NOT NULL DEFAULT 0 CHECK (videos_postados >= 0),
+      vendas INTEGER NOT NULL DEFAULT 0 CHECK (vendas >= 0),
+      comissao_gerada REAL NOT NULL DEFAULT 0 CHECK (comissao_gerada >= 0),
+      gasto REAL NOT NULL DEFAULT 0 CHECK (gasto >= 0),
+      gasto_descricao TEXT,
+      obs TEXT,
+      criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      atualizado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (user_id, vendedor_id, data)
+    );
+
+    CREATE TABLE IF NOT EXISTS tiktok_pagamentos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      vendedor_id INTEGER NOT NULL REFERENCES tiktok_vendedores(id) ON DELETE RESTRICT,
+      data_recebimento TEXT NOT NULL,
+      valor REAL NOT NULL CHECK (valor >= 0),
+      obs TEXT,
+      legado_sale_id INTEGER UNIQUE,
+      criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_tiktok_vendedores_user ON tiktok_vendedores(user_id, id);
+    CREATE INDEX IF NOT EXISTS idx_tiktok_registros_user_data ON tiktok_registros(user_id, data);
+    CREATE INDEX IF NOT EXISTS idx_tiktok_pagamentos_user_data ON tiktok_pagamentos(user_id, data_recebimento);
     CREATE INDEX IF NOT EXISTS idx_records_user_id ON records(user_id);
     CREATE INDEX IF NOT EXISTS idx_records_user_date ON records(user_id, date);
     CREATE INDEX IF NOT EXISTS idx_personal_expenses_user_id ON personal_expenses(user_id);
