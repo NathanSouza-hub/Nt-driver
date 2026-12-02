@@ -8,7 +8,7 @@ import { getPersonalExpenseCategoryLabel } from "./Pages";
 import SummaryCards from "./SummaryCards";
 import SalaryTab from "./SalaryTab";
 import TikTokTab from "./TikTokTab";
-import { getSalaryTotalForMonth, getTikTokSalesTotal, roundMoney, shiftMonth, sumAmounts } from "./finance-areas";
+import { getSalaryTotalForMonth, getTikTokReceivedTotal, roundMoney, shiftMonth, sumAmounts } from "./finance-areas";
 import { fetchExpenseMonth, useExpenseMonth } from "./expenses-shared";
 
 const DASHBOARD_TABS = [
@@ -20,7 +20,7 @@ const DASHBOARD_TABS = [
 
 const REMINDER_WINDOW_DAYS = 7;
 const DAY_IN_MS = 86400000;
-const EMPTY_TIKTOK_DATA = { month: "", sellers: [], archivedSellers: [], sales: [], expenses: [] };
+const EMPTY_TIKTOK_DATA = { month: "", vendedores: [], registros: [], pagamentos: [], aReceber: [] };
 
 function getExpenseTypeLabel(label) {
   const labels = {
@@ -163,7 +163,8 @@ function DueReminderCard({ reminderItems, reminderError }) {
   );
 }
 
-// Aba Dashboard: visão geral. Receitas = saldo da Uber (receitas − gastos) + Salário + TikTok. Despesas = somente a página geral de Despesas.
+// Aba Dashboard: visão geral. Receitas = saldo da Uber (receitas − gastos) + Salário + TikTok (pagamentos recebidos).
+// Despesas = somente a página geral de Despesas (o gasto do TikTok fica no Resumo da aba TikTok).
 function OverviewTab({ reminderItems, reminderError, uberNet, salaryIncome, tiktokIncome, generalExpenseRows, sourceWarning }) {
   const totalIncome = roundMoney(uberNet + salaryIncome + tiktokIncome);
   const totalExpense = sumAmounts(generalExpenseRows);
@@ -340,8 +341,9 @@ export default function Dashboard() {
   // Uber entra no Dashboard pelo saldo (receitas − gastos registrados na Uber), não pelo bruto.
   const uberNet = useMemo(() => roundMoney(summarizeRecords(monthRecords).profit), [monthRecords]);
   const salaryIncome = useMemo(() => getSalaryTotalForMonth(salaryReceipts, month), [salaryReceipts, month]);
+  // TikTok entra no Dashboard SOMENTE pelos pagamentos que caíram no mês (comissão gerada não é receita).
   const tiktokIncome = useMemo(
-    () => (tiktokData.month === month ? getTikTokSalesTotal(tiktokData.sales, month) : 0),
+    () => (tiktokData.month === month ? getTikTokReceivedTotal(tiktokData.pagamentos, month) : 0),
     [tiktokData, month]
   );
   const generalExpenseRows = generalExpenses.items;
@@ -391,7 +393,7 @@ export default function Dashboard() {
     latestTikTokMonthRef.current = targetMonth;
     setTiktokState({ loading: true, error: "" });
     try {
-      const payload = await apiFetch(`/api/tiktok/month/${encodeURIComponent(targetMonth)}`);
+      const payload = await apiFetch(`/api/tiktok/mes/${encodeURIComponent(targetMonth)}`);
       // Ignora respostas de meses que já não estão selecionados (troca rápida de mês).
       if (latestTikTokMonthRef.current !== targetMonth) return;
       setTiktokData({ ...EMPTY_TIKTOK_DATA, ...payload, month: targetMonth });
@@ -448,7 +450,6 @@ export default function Dashboard() {
             month={month}
             onMonthChange={setDashboardMonth}
             data={tiktokData.month === month ? tiktokData : { ...EMPTY_TIKTOK_DATA, month }}
-            setData={setTiktokData}
             isLoading={tiktokState.loading}
             loadError={tiktokState.error}
             onReload={() => loadTikTokMonth(month)}

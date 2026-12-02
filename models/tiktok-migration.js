@@ -6,7 +6,8 @@
 
 const MIGRATION_NAME = 'tiktok_planilha_para_pagamentos';
 
-const SELLER_COLORS = ['#2563eb', '#7c3aed', '#0891b2', '#dc2626', '#0f766e', '#db2777'];
+// Mesma ordem de TIKTOK_SELLER_COLORS (nt/finance-areas.js), depois de verde e laranja.
+const SELLER_COLORS = ['#2563eb', '#db2777', '#0891b2', '#7c3aed'];
 const NAMED_COLORS = { laura: '#16a34a', isabella: '#ea580c', isabela: '#ea580c' };
 
 const roundMoney = (value) => Math.round((Number(value) || 0) * 100) / 100;

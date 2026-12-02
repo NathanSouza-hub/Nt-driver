@@ -8,9 +8,17 @@ import fs from "node:fs";
 
 const require = createRequire(import.meta.url);
 const sqliteFile = path.join(os.tmpdir(), `nt-tiktok-api-${process.pid}-${Date.now()}.db`);
-delete process.env.DATABASE_URL;
-process.env.DB_CLIENT = "sqlite";
-process.env.SQLITE_FILE = sqliteFile;
+// Padrão: SQLite temporário. Para testar no Postgres, use TEST_DATABASE_URL apontando para um banco VAZIO e descartável.
+const pgUrl = process.env.TEST_DATABASE_URL;
+if (pgUrl) {
+  process.env.DB_CLIENT = "postgres";
+  process.env.DATABASE_URL = pgUrl;
+} else {
+  delete process.env.DATABASE_URL;
+  process.env.DB_CLIENT = "sqlite";
+  process.env.SQLITE_FILE = sqliteFile;
+}
+const runId = `${process.pid}${Date.now()}`;
 
 const authPath = require.resolve("../middleware/auth.js");
 require.cache[authPath] = {
@@ -26,8 +34,8 @@ let users;
 
 before(async () => {
   await db.initDb();
-  const a = await db.get("INSERT INTO users (name, email, password_hash) VALUES ('A', 'a@example.test', 'x') RETURNING id");
-  const b = await db.get("INSERT INTO users (name, email, password_hash) VALUES ('B', 'b@example.test', 'x') RETURNING id");
+  const a = await db.get(`INSERT INTO users (name, email, password_hash) VALUES ('A', 'a${runId}@example.test', 'x') RETURNING id`);
+  const b = await db.get(`INSERT INTO users (name, email, password_hash) VALUES ('B', 'b${runId}@example.test', 'x') RETURNING id`);
   users = { a: Number(a.id), b: Number(b.id) };
   const app = express();
   app.use(express.json());

@@ -8,9 +8,17 @@ import fs from "node:fs";
 
 const require = createRequire(import.meta.url);
 const sqliteFile = path.join(os.tmpdir(), `nt-tiktok-migration-${process.pid}-${Date.now()}.db`);
-delete process.env.DATABASE_URL;
-process.env.DB_CLIENT = "sqlite";
-process.env.SQLITE_FILE = sqliteFile;
+// Padrão: SQLite temporário. Para testar no Postgres, use TEST_DATABASE_URL apontando para um banco VAZIO e descartável.
+const pgUrl = process.env.TEST_DATABASE_URL;
+if (pgUrl) {
+  process.env.DB_CLIENT = "postgres";
+  process.env.DATABASE_URL = pgUrl;
+} else {
+  delete process.env.DATABASE_URL;
+  process.env.DB_CLIENT = "sqlite";
+  process.env.SQLITE_FILE = sqliteFile;
+}
+const runId = `${process.pid}${Date.now()}`;
 const db = require("../models/db.js");
 const { migrateTikTokLegacy, compareLegacyTotals } = require("../models/tiktok-migration.js");
 
@@ -22,7 +30,7 @@ after(async () => {
 test("planilha vira pagamentos, totais por mês batem e roda uma única vez", async () => {
   await db.initDb();
   await db.query("DELETE FROM app_migrations");
-  const user = await db.get("INSERT INTO users (name, email, password_hash) VALUES ('Teste', 't@example.com', 'x') RETURNING id");
+  const user = await db.get(`INSERT INTO users (name, email, password_hash) VALUES ('Teste', 't${runId}@example.test', 'x') RETURNING id`);
   const laura = await db.get("INSERT INTO tiktok_sellers (user_id, name, sort_order) VALUES ($1, 'laura', 1) RETURNING id", [user.id]);
   const isabella = await db.get("INSERT INTO tiktok_sellers (user_id, name, sort_order) VALUES ($1, 'isabella', 2) RETURNING id", [user.id]);
   const cells = [

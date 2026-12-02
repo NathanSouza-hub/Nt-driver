@@ -1,45 +1,64 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FaArrowTrendUp, FaCircleArrowDown, FaCircleArrowUp } from "react-icons/fa6";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { FaArrowTrendUp, FaBagShopping, FaCircleArrowUp, FaHourglassHalf, FaVideo } from "react-icons/fa6";
 import { currency, formatDate, getMonthLabel } from "./driver-data";
 import { apiFetch } from "./http";
 import SummaryCards from "./SummaryCards";
-import { AreaSubTabs, AreaToast, DonutChart, areaFieldStyle, useToast } from "./SalaryTab";
-import { buildTikTokSheet, formatMoneyInput, getTikTokSummary, parseMoneyInput, shiftMonth } from "./finance-areas";
+import { AreaSubTabs, AreaToast, areaFieldStyle, useToast } from "./SalaryTab";
+import { ConfirmDialog } from "./expenses-shared";
+import {
+  TIKTOK_SELLER_COLORS,
+  buildTikTokDailyBars,
+  buildTikTokHistory,
+  buildTikTokSellerRows,
+  formatMoneyInput,
+  getTikTokMonthTotals,
+  parseIntegerInput,
+  parseMoneyInput,
+  shiftMonth,
+} from "./finance-areas";
 
-const AUTOSAVE_DELAY_MS = 800;
-const TIKTOK_EXPENSE_CATEGORIES = ["Anúncios", "Amostras", "Embalagens", "Frete", "Comissões", "Ferramentas", "Outros"];
-const SELLER_COLORS = ["#2563eb", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#dc2626", "#0f766e", "#db2777"];
+// Aba TikTok (TikTok Shop).
+//   Lançamentos = desempenho do dia (vídeos, vendas, comissão gerada, gasto). NÃO é dinheiro.
+//   Pagamentos  = o que caiu na conta. É a única receita do TikTok no Dashboard.
+//   A receber   = comissão gerada − pagamentos (calculado pelo servidor a partir do 1º dia com comissão lançada).
 const TIKTOK_SUBTABS = [
-  { key: "planilha", label: "Planilha" },
-  { key: "despesas", label: "Despesas" },
+  { key: "lancamentos", label: "Lançamentos" },
+  { key: "pagamentos", label: "Pagamentos" },
   { key: "resumo", label: "Resumo" },
+  { key: "vendedores", label: "Vendedores" },
 ];
 
-const cellKey = (sellerId, date) => `${sellerId}|${date}`;
-const sellerColor = (seller) => SELLER_COLORS[Math.abs(Number(seller.id) || 0) % SELLER_COLORS.length];
-const sellerInitials = (name) => String(name || "?").trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+const NO_ITEMS = [];
+const EMPTY_DAY_ROW = { videos_postados: "", vendas: "", comissao_gerada: "", gasto: "", gasto_descricao: "", obs: "" };
 
 function getTodayKey() {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-function createEmptyExpenseForm(month) {
+function getDefaultDate(month) {
   const today = getTodayKey();
-  return { description: "", amount: "", date: today.startsWith(month) ? today : `${month}-01`, category: "" };
+  return today.startsWith(month) ? today : `${month}-01`;
 }
 
-// Atualiza (ou remove) uma célula na lista de vendas do mês carregado.
-function applySale(data, sellerId, date, amount) {
-  if (!data.month || !date.startsWith(data.month)) return data;
-  const others = data.sales.filter((sale) => !(sale.seller_id === sellerId && sale.date === date));
-  return { ...data, sales: amount === null ? others : [...others, { seller_id: sellerId, date, amount }] };
-}
+const formatInt = (value) => Number(value || 0).toLocaleString("pt-BR");
+const formatRatio = (value) => (value === null || value === undefined ? "—" : Number(value).toLocaleString("pt-BR", { maximumFractionDigits: 2 }));
+const sellerInitials = (name) => String(name || "?").trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
 
-function SellerAvatar({ seller, size = 28 }) {
+function SellerAvatar({ vendedor, size = 28 }) {
   return (
-    <span className="tiktok-avatar" style={{ background: sellerColor(seller), width: size, height: size }} aria-hidden="true">
-      {sellerInitials(seller.name)}
+    <span className="tiktok-avatar" style={{ background: vendedor.cor, width: size, height: size }} aria-hidden="true">
+      {sellerInitials(vendedor.nome)}
+    </span>
+  );
+}
+
+function SellerName({ vendedor }) {
+  return (
+    <span className="tiktok-seller-cell">
+      <SellerAvatar vendedor={vendedor} size={24} />
+      <span>{vendedor.nome}</span>
+      {!vendedor.ativo ? <small className="tiktok-inactive-tag">inativo</small> : null}
     </span>
   );
 }
@@ -54,630 +73,891 @@ function MonthNav({ month, onMonthChange }) {
   );
 }
 
-function SellerHeader({ seller, onRename, onArchive, onRestore, disabled }) {
-  const [isEditing, setIsEditing] = useState(false);
-  const [name, setName] = useState(seller.name);
-
-  useEffect(() => setName(seller.name), [seller.name]);
-
-  const finish = async (shouldSave) => {
-    setIsEditing(false);
-    const trimmed = name.trim();
-    if (!shouldSave || !trimmed || trimmed === seller.name) {
-      setName(seller.name);
-      return;
-    }
-    const ok = await onRename(seller, trimmed);
-    if (!ok) setName(seller.name);
-  };
-
-  if (isEditing) {
-    return (
-      <input
-        className="tiktok-seller-rename"
-        value={name}
-        maxLength={60}
-        autoFocus
-        aria-label={`Novo nome para ${seller.name}`}
-        onChange={(event) => setName(event.target.value)}
-        onBlur={() => finish(true)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
-          if (event.key === "Escape") finish(false);
-        }}
-      />
-    );
-  }
-
+function RowActions({ label, onEdit, onDelete, disabled }) {
   return (
-    <div className="tiktok-seller-head">
-      <SellerAvatar seller={seller} />
-      <button type="button" className="tiktok-seller-name" title="Clique para renomear" onClick={() => setIsEditing(true)} disabled={disabled}>
-        {seller.name}
-      </button>
-      {seller.archived ? (
-        <>
-          <small className="tiktok-seller-badge">removido</small>
-          <button type="button" className="tiktok-seller-action" title="Restaurar vendedor" aria-label={`Restaurar ${seller.name}`} onClick={() => onRestore(seller)} disabled={disabled}>
-            ↺
-          </button>
-        </>
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      <button type="button" className="password-btn icon-action-btn" onClick={onEdit} title="Editar" aria-label={`Editar ${label}`}>✏️</button>
+      <button type="button" className="logout-btn icon-action-btn" onClick={onDelete} disabled={disabled} title="Excluir" aria-label={`Excluir ${label}`}>🗑️</button>
+    </div>
+  );
+}
+
+// Barras dia a dia empilhadas por vendedor (HTML/CSS, sem biblioteca). Cada segmento tem o nome do vendedor no tooltip;
+// a legenda e a tabela por vendedor garantem que a identidade nunca depende só da cor.
+function DailyBarsChart({ title, bars, vendedores, emptyText }) {
+  const legend = vendedores.filter((vendedor) => bars.days.some((day) => day.parts.some((part) => part.vendedor.id === vendedor.id)));
+  return (
+    <div className="card tiktok-chart-card">
+      <div className="tiktok-chart-head">
+        <h2>{title}</h2>
+        <strong>{currency(bars.total)}</strong>
+      </div>
+      {bars.max <= 0 ? (
+        <p style={{ margin: 0, color: "var(--muted)" }}>{emptyText}</p>
       ) : (
-        <button
-          type="button"
-          className="tiktok-seller-action is-danger"
-          title="Remover vendedor (os lançamentos são preservados)"
-          aria-label={`Remover ${seller.name}`}
-          onClick={() => onArchive(seller)}
-          disabled={disabled}
-        >
-          ×
-        </button>
+        <>
+          {legend.length > 1 ? (
+            <div className="tiktok-chart-legend">
+              {legend.map((vendedor) => (
+                <span key={vendedor.id}><i style={{ background: vendedor.cor }} />{vendedor.nome}</span>
+              ))}
+            </div>
+          ) : null}
+          <div className="tiktok-bars-scroll">
+            <div className="tiktok-bars" role="img" aria-label={`${title}: total ${currency(bars.total)}`}>
+              {bars.days.map((day) => {
+                const tooltip = day.parts.length
+                  ? `${day.label}\n${day.parts.map((part) => `${part.vendedor.nome}: ${currency(part.value)}`).join("\n")}${day.parts.length > 1 ? `\nTotal: ${currency(day.total)}` : ""}`
+                  : `${day.label}: sem valores`;
+                return (
+                  <div key={day.date} className="tiktok-bar-col" title={tooltip}>
+                    <div className="tiktok-bar-stack" style={{ height: `${(day.total / bars.max) * 100}%` }}>
+                      {day.parts.map((part) => (
+                        <span key={part.vendedor.id} style={{ background: part.vendedor.cor, flexGrow: part.value }} />
+                      ))}
+                    </div>
+                    <small>{day.label.slice(0, 2)}</small>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
       )}
     </div>
   );
 }
 
-// Aba TikTok: Planilha (dias x vendedores, salvamento automático por célula) | Despesas próprias | Resumo.
-// Despesas do TikTok não entram nas despesas gerais nem nas do Uber.
-export default function TikTokTab({ month, onMonthChange, data, setData, isLoading, loadError, onReload }) {
-  const [subTab, setSubTab] = useState("planilha");
+export default function TikTokTab({ month, onMonthChange, data, isLoading, loadError, onReload }) {
+  const [subTab, setSubTab] = useState("lancamentos");
   const [toast, showToast] = useToast();
-  const [drafts, setDrafts] = useState({});
-  const [cellStatus, setCellStatus] = useState({});
-  const [newSellerName, setNewSellerName] = useState("");
-  const [isAddingSeller, setIsAddingSeller] = useState(false);
-  const [isMutatingSellers, setIsMutatingSellers] = useState(false);
-  const [expenseForm, setExpenseForm] = useState(() => createEmptyExpenseForm(month));
-  const [editingExpenseId, setEditingExpenseId] = useState(null);
-  const [isSavingExpense, setIsSavingExpense] = useState(false);
-  const pendingRef = useRef(new Map());
-  const saveChainRef = useRef(new Map());
-  const tableRef = useRef(null);
-  const showToastRef = useRef(showToast);
-  showToastRef.current = showToast;
+  const [isSaving, setIsSaving] = useState(false);
+  const [confirm, setConfirm] = useState(null);
 
-  const sellers = data.sellers;
-  const sheet = useMemo(() => buildTikTokSheet(sellers, data.sales, month), [sellers, data.sales, month]);
-  const summary = useMemo(() => getTikTokSummary(data.sales, data.expenses, month), [data.sales, data.expenses, month]);
-  const salesMap = sheet.cells;
-  const todayKey = getTodayKey();
+  const vendedores = data.vendedores || NO_ITEMS;
+  const registros = data.registros || NO_ITEMS;
+  const pagamentos = data.pagamentos || NO_ITEMS;
+  const aReceber = data.aReceber || NO_ITEMS;
+  const ativos = useMemo(() => vendedores.filter((vendedor) => vendedor.ativo), [vendedores]);
+  const vendedorById = useMemo(() => new Map(vendedores.map((vendedor) => [vendedor.id, vendedor])), [vendedores]);
+  const sellerRows = useMemo(() => buildTikTokSellerRows(vendedores, registros, pagamentos, aReceber, month), [vendedores, registros, pagamentos, aReceber, month]);
+  const totals = useMemo(() => getTikTokMonthTotals(sellerRows), [sellerRows]);
+  const findVendedor = (id) => vendedorById.get(Number(id)) || { id: Number(id), nome: "Vendedor removido", cor: "#64748b", ativo: false };
 
-  // ---- Salvamento automático das células ----
-  // `previous` é o valor salvo antes da edição começar (evita salvamentos inúteis e permite reverter em caso de erro).
-  const commitCell = useCallback((sellerId, date, rawText, previous) => {
-    const key = cellKey(sellerId, date);
-    const parsed = parseMoneyInput(rawText);
-    if (Number.isNaN(parsed)) {
-      setCellStatus((current) => ({ ...current, [key]: "error" }));
-      showToastRef.current("Valor inválido. Use números, ex.: 55,10", "error");
-      return;
-    }
-
-    setDrafts((current) => {
-      const next = { ...current };
-      delete next[key];
-      return next;
-    });
-    if (parsed === previous) {
-      setCellStatus((current) => ({ ...current, [key]: undefined }));
-      return;
-    }
-
-    setData((current) => applySale(current, sellerId, date, parsed));
-    setCellStatus((current) => ({ ...current, [key]: "saving" }));
-
-    // Encadeia salvamentos da mesma célula para que a última edição sempre prevaleça.
-    const chain = (saveChainRef.current.get(key) || Promise.resolve()).then(() =>
-      apiFetch("/api/tiktok/sales", {
-        method: "PUT",
-        body: JSON.stringify({ seller_id: sellerId, date, amount: parsed }),
-      })
-        .then(() => {
-          setCellStatus((current) => ({ ...current, [key]: "saved" }));
-          window.setTimeout(() => {
-            setCellStatus((current) => (current[key] === "saved" ? { ...current, [key]: undefined } : current));
-          }, 1200);
-        })
-        .catch((error) => {
-          setData((current) => applySale(current, sellerId, date, previous));
-          setCellStatus((current) => ({ ...current, [key]: "error" }));
-          showToastRef.current(`Não foi possível salvar: ${error.message}`, "error");
-        })
-    );
-    saveChainRef.current.set(key, chain);
-  }, [setData]);
-
-  const flushPending = useCallback(() => {
-    pendingRef.current.forEach((pending) => {
-      window.clearTimeout(pending.timer);
-      commitCell(pending.sellerId, pending.date, pending.raw, pending.previous);
-    });
-    pendingRef.current.clear();
-  }, [commitCell]);
-
-  // Garante que nada digitado se perca ao trocar de mês, de aba ou sair da página.
-  useEffect(() => {
-    setDrafts({});
-    setCellStatus({});
-    setExpenseForm(createEmptyExpenseForm(month));
-    setEditingExpenseId(null);
-    return () => flushPending();
-  }, [month, flushPending]);
-
-  useEffect(() => {
-    if (subTab !== "planilha") flushPending();
-  }, [subTab, flushPending]);
-
-  useEffect(() => {
-    const handleBeforeUnload = (event) => {
-      if (!pendingRef.current.size) return;
-      flushPending();
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [flushPending]);
-
-  const handleCellChange = (sellerId, date, raw) => {
-    const key = cellKey(sellerId, date);
-    setDrafts((current) => ({ ...current, [key]: raw }));
-    setCellStatus((current) => ({ ...current, [key]: "editing" }));
-    const existing = pendingRef.current.get(key);
-    if (existing) window.clearTimeout(existing.timer);
-    const previous = existing ? existing.previous : (salesMap.has(key) ? salesMap.get(key) : null);
-    const timer = window.setTimeout(() => {
-      pendingRef.current.delete(key);
-      commitCell(sellerId, date, raw, previous);
-    }, AUTOSAVE_DELAY_MS);
-    pendingRef.current.set(key, { timer, sellerId, date, raw, previous });
-  };
-
-  const handleCellBlur = (sellerId, date) => {
-    const key = cellKey(sellerId, date);
-    const pending = pendingRef.current.get(key);
-    if (!pending) return;
-    window.clearTimeout(pending.timer);
-    pendingRef.current.delete(key);
-    commitCell(sellerId, date, pending.raw, pending.previous);
-  };
-
-  const focusCell = (rowIndex, colIndex) => {
-    const target = tableRef.current?.querySelector(`input[data-row="${rowIndex}"][data-col="${colIndex}"]`);
-    if (target) {
-      target.focus();
-      target.select();
-    }
-  };
-
-  const handleCellKeyDown = (event, rowIndex, colIndex, sellerId, date) => {
-    if (event.key === "Enter" || event.key === "ArrowDown") {
-      event.preventDefault();
-      focusCell(rowIndex + 1, colIndex);
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      focusCell(rowIndex - 1, colIndex);
-    } else if (event.key === "Escape") {
-      const key = cellKey(sellerId, date);
-      const pending = pendingRef.current.get(key);
-      if (pending) window.clearTimeout(pending.timer);
-      pendingRef.current.delete(key);
-      setDrafts((current) => {
-        const next = { ...current };
-        delete next[key];
-        return next;
-      });
-      setCellStatus((current) => ({ ...current, [key]: undefined }));
-    }
-  };
-
-  // ---- Vendedores (colunas) ----
-  const handleAddSeller = async (event) => {
-    event.preventDefault();
-    const name = newSellerName.trim();
-    if (!name) return;
-    setIsMutatingSellers(true);
+  // Executa uma alteração, recarrega o mês (o "a receber" é calculado pelo servidor) e mostra o resultado.
+  const runMutation = async (action, successMessage) => {
+    setIsSaving(true);
     try {
-      const seller = await apiFetch("/api/tiktok/sellers", { method: "POST", body: JSON.stringify({ name }) });
-      setData((current) => ({ ...current, sellers: [...current.sellers, seller] }));
-      setNewSellerName("");
-      setIsAddingSeller(false);
-      showToast(`Vendedor ${seller.name} adicionado.`);
-    } catch (error) {
-      showToast(error.message, "error");
-    } finally {
-      setIsMutatingSellers(false);
-    }
-  };
-
-  const handleRenameSeller = async (seller, name) => {
-    try {
-      const updated = await apiFetch(`/api/tiktok/sellers/${seller.id}`, { method: "PATCH", body: JSON.stringify({ name }) });
-      setData((current) => ({
-        ...current,
-        sellers: current.sellers.map((item) => (item.id === seller.id ? { ...item, name: updated.name } : item)),
-        archivedSellers: current.archivedSellers.map((item) => (item.id === seller.id ? { ...item, name: updated.name } : item)),
-      }));
-      showToast("Vendedor renomeado.");
+      await action();
+      await onReload();
+      if (successMessage) showToast(successMessage);
       return true;
     } catch (error) {
       showToast(error.message, "error");
       return false;
-    }
-  };
-
-  const handleArchiveSeller = async (seller) => {
-    flushPending();
-    setIsMutatingSellers(true);
-    try {
-      await apiFetch(`/api/tiktok/sellers/${seller.id}`, { method: "DELETE" });
-      setData((current) => {
-        const hasSalesThisMonth = current.sales.some((sale) => sale.seller_id === seller.id);
-        const archived = { ...seller, archived: true };
-        return {
-          ...current,
-          sellers: hasSalesThisMonth
-            ? current.sellers.map((item) => (item.id === seller.id ? archived : item))
-            : current.sellers.filter((item) => item.id !== seller.id),
-          archivedSellers: [...current.archivedSellers.filter((item) => item.id !== seller.id), archived],
-        };
-      });
-      showToast(`${seller.name} removido. Os lançamentos anteriores foram preservados.`);
-    } catch (error) {
-      showToast(error.message, "error");
     } finally {
-      setIsMutatingSellers(false);
+      setIsSaving(false);
     }
   };
 
-  const handleRestoreSeller = async (seller) => {
-    setIsMutatingSellers(true);
-    try {
-      const restored = await apiFetch(`/api/tiktok/sellers/${seller.id}/restore`, { method: "POST" });
-      setData((current) => {
-        const exists = current.sellers.some((item) => item.id === restored.id);
-        const sellersList = exists
-          ? current.sellers.map((item) => (item.id === restored.id ? restored : item))
-          : [...current.sellers, restored].sort((left, right) => left.sort_order - right.sort_order || left.id - right.id);
-        return {
-          ...current,
-          sellers: sellersList,
-          archivedSellers: current.archivedSellers.filter((item) => item.id !== restored.id),
-        };
-      });
-      showToast(`${restored.name} restaurado.`);
-    } catch (error) {
-      showToast(error.message, "error");
-    } finally {
-      setIsMutatingSellers(false);
-    }
+  const askDelete = (title, message, onConfirm) => setConfirm({ title, message, onConfirm });
+
+  // ---------------- Lançamentos (desempenho do dia) ----------------
+  const [dayDate, setDayDate] = useState(() => getDefaultDate(month));
+  const [dayRows, setDayRows] = useState({});
+  const dayFormRef = useRef(null);
+
+  useEffect(() => {
+    setDayDate((current) => (current.startsWith(month) ? current : getDefaultDate(month)));
+  }, [month]);
+
+  // Linhas do dia: vendedores ativos + quem já tem registro nesse dia (mesmo que tenha sido desativado depois).
+  const dayRegistros = useMemo(() => registros.filter((item) => item.data === dayDate), [registros, dayDate]);
+  const dayVendedores = useMemo(() => {
+    const withRecord = new Set(dayRegistros.map((item) => item.vendedor_id));
+    return vendedores.filter((vendedor) => vendedor.ativo || withRecord.has(vendedor.id));
+  }, [vendedores, dayRegistros]);
+
+  useEffect(() => {
+    const next = {};
+    dayVendedores.forEach((vendedor) => {
+      const saved = dayRegistros.find((item) => item.vendedor_id === vendedor.id);
+      next[vendedor.id] = saved
+        ? {
+          videos_postados: String(saved.videos_postados || ""),
+          vendas: String(saved.vendas || ""),
+          comissao_gerada: saved.comissao_gerada ? formatMoneyInput(saved.comissao_gerada) : "",
+          gasto: saved.gasto ? formatMoneyInput(saved.gasto) : "",
+          gasto_descricao: saved.gasto_descricao || "",
+          obs: saved.obs || "",
+        }
+        : { ...EMPTY_DAY_ROW };
+    });
+    setDayRows(next);
+  }, [dayVendedores, dayRegistros]);
+
+  const changeDayDate = (value) => {
+    if (!value) return;
+    setDayDate(value);
+    if (!value.startsWith(month)) onMonthChange(value.slice(0, 7));
   };
 
-  // ---- Despesas do TikTok ----
-  const updateExpenseField = (name, value) => setExpenseForm((current) => ({ ...current, [name]: value }));
-  const resetExpenseForm = () => {
-    setEditingExpenseId(null);
-    setExpenseForm(createEmptyExpenseForm(month));
+  const updateDayField = (vendedorId, field, value) => {
+    setDayRows((current) => ({ ...current, [vendedorId]: { ...(current[vendedorId] || EMPTY_DAY_ROW), [field]: value } }));
   };
 
-  const handleExpenseSubmit = async (event) => {
+  const saveDay = async (event) => {
     event.preventDefault();
-    const amount = parseMoneyInput(expenseForm.amount);
-    if (!amount || Number.isNaN(amount)) {
-      showToast("Informe um valor maior que zero.", "error");
+    const itens = [];
+    for (const vendedor of dayVendedores) {
+      const row = dayRows[vendedor.id] || EMPTY_DAY_ROW;
+      const videos = parseIntegerInput(row.videos_postados);
+      const vendas = parseIntegerInput(row.vendas);
+      const comissao = parseMoneyInput(row.comissao_gerada);
+      const gasto = parseMoneyInput(row.gasto);
+      if (Number.isNaN(videos) || Number.isNaN(vendas)) {
+        showToast(`${vendedor.nome}: vídeos e vendas devem ser números inteiros (0 ou mais).`, "error");
+        return;
+      }
+      if (Number.isNaN(comissao) || Number.isNaN(gasto)) {
+        showToast(`${vendedor.nome}: informe valores válidos, ex.: 12,50 (sem valores negativos).`, "error");
+        return;
+      }
+      itens.push({
+        vendedor_id: vendedor.id,
+        videos_postados: videos,
+        vendas,
+        comissao_gerada: comissao || 0,
+        gasto: gasto || 0,
+        gasto_descricao: row.gasto_descricao,
+        obs: row.obs,
+      });
+    }
+    if (!itens.length) {
+      showToast("Cadastre um vendedor ativo na aba Vendedores.", "error");
       return;
     }
-    const payload = { ...expenseForm, amount };
-    setIsSavingExpense(true);
-    try {
-      const saved = editingExpenseId
-        ? await apiFetch(`/api/tiktok/expenses/${editingExpenseId}`, { method: "PUT", body: JSON.stringify(payload) })
-        : await apiFetch("/api/tiktok/expenses", { method: "POST", body: JSON.stringify(payload) });
-      const normalized = { ...saved, id: Number(saved.id), amount: Number(saved.amount) || 0, date: String(saved.date).slice(0, 10), category: saved.category || "" };
-      setData((current) => {
-        const others = current.expenses.filter((item) => item.id !== normalized.id);
-        const expenses = normalized.date.startsWith(current.month) ? [normalized, ...others] : others;
-        return { ...current, expenses: expenses.sort((left, right) => right.date.localeCompare(left.date) || right.id - left.id) };
-      });
-      showToast(editingExpenseId ? "Despesa do TikTok atualizada." : "Despesa do TikTok adicionada.");
-      resetExpenseForm();
-    } catch (error) {
-      showToast(error.message, "error");
-    } finally {
-      setIsSavingExpense(false);
+    await runMutation(
+      () => apiFetch("/api/tiktok/registros/dia", { method: "PUT", body: JSON.stringify({ data: dayDate, itens }) }),
+      `Desempenho de ${formatDate(dayDate)} salvo.`
+    );
+  };
+
+  const editRegistro = (registro) => {
+    setDayDate(registro.data);
+    dayFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const deleteRegistro = (registro) => {
+    const vendedor = findVendedor(registro.vendedor_id);
+    askDelete("Excluir registro", `Excluir o desempenho de ${vendedor.nome} em ${formatDate(registro.data)}?`, () =>
+      runMutation(() => apiFetch(`/api/tiktok/registros/${registro.id}`, { method: "DELETE" }), "Registro excluído.")
+    );
+  };
+
+  // ---------------- Pagamentos ----------------
+  const createEmptyPayment = () => ({ data_recebimento: getDefaultDate(month), vendedor_id: ativos.length === 1 ? String(ativos[0].id) : "", valor: "", obs: "" });
+  const [paymentForm, setPaymentForm] = useState(createEmptyPayment);
+  const [editingPaymentId, setEditingPaymentId] = useState(null);
+  const paymentFormRef = useRef(null);
+
+  useEffect(() => {
+    if (!editingPaymentId) setPaymentForm((current) => ({ ...current, data_recebimento: getDefaultDate(month) }));
+  }, [month, editingPaymentId]);
+
+  const resetPaymentForm = () => {
+    setEditingPaymentId(null);
+    setPaymentForm(createEmptyPayment());
+  };
+
+  const savePayment = async (event) => {
+    event.preventDefault();
+    const valor = parseMoneyInput(paymentForm.valor);
+    if (!paymentForm.vendedor_id) {
+      showToast("Selecione o vendedor.", "error");
+      return;
     }
-  };
-
-  const handleEditExpense = (item) => {
-    setEditingExpenseId(item.id);
-    setExpenseForm({ description: item.description, amount: formatMoneyInput(item.amount), date: item.date, category: item.category || "" });
-  };
-
-  const handleDeleteExpense = async (item) => {
-    setIsSavingExpense(true);
-    try {
-      await apiFetch(`/api/tiktok/expenses/${item.id}`, { method: "DELETE" });
-      setData((current) => ({ ...current, expenses: current.expenses.filter((row) => row.id !== item.id) }));
-      if (editingExpenseId === item.id) resetExpenseForm();
-      showToast("Despesa do TikTok removida.");
-    } catch (error) {
-      showToast(error.message, "error");
-    } finally {
-      setIsSavingExpense(false);
+    if (valor === null || Number.isNaN(valor) || valor <= 0) {
+      showToast("Informe um valor maior que zero, ex.: 30,20.", "error");
+      return;
     }
+    const payload = JSON.stringify({ ...paymentForm, vendedor_id: Number(paymentForm.vendedor_id), valor });
+    const ok = await runMutation(
+      () => (editingPaymentId
+        ? apiFetch(`/api/tiktok/pagamentos/${editingPaymentId}`, { method: "PUT", body: payload })
+        : apiFetch("/api/tiktok/pagamentos", { method: "POST", body: payload })),
+      editingPaymentId ? "Pagamento atualizado." : "Pagamento adicionado."
+    );
+    if (ok) resetPaymentForm();
   };
 
-  const restorableSellers = data.archivedSellers.filter((seller) => !sellers.some((item) => item.id === seller.id));
-  const sellerRanking = useMemo(
-    () => sellers
-      .map((seller, index) => ({ seller, total: sheet.sellerTotals[index]?.total || 0 }))
-      .sort((left, right) => right.total - left.total),
-    [sellers, sheet.sellerTotals]
+  const editPayment = (pagamento) => {
+    setEditingPaymentId(pagamento.id);
+    setPaymentForm({
+      data_recebimento: pagamento.data_recebimento,
+      vendedor_id: String(pagamento.vendedor_id),
+      valor: formatMoneyInput(pagamento.valor),
+      obs: pagamento.obs || "",
+    });
+    paymentFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const deletePayment = (pagamento) => {
+    const vendedor = findVendedor(pagamento.vendedor_id);
+    askDelete("Excluir pagamento", `Excluir o pagamento de ${currency(pagamento.valor)} de ${vendedor.nome} (${formatDate(pagamento.data_recebimento)})?`, async () => {
+      const ok = await runMutation(() => apiFetch(`/api/tiktok/pagamentos/${pagamento.id}`, { method: "DELETE" }), "Pagamento excluído.");
+      if (ok && editingPaymentId === pagamento.id) resetPaymentForm();
+    });
+  };
+
+  // Vendedores que podem aparecer no seletor de pagamento: ativos + o do pagamento em edição.
+  const paymentVendedores = vendedores.filter((vendedor) => vendedor.ativo || String(vendedor.id) === paymentForm.vendedor_id);
+
+  // ---------------- Resumo: gráficos e histórico ----------------
+  const commissionBars = useMemo(() => buildTikTokDailyBars(vendedores, registros, month, "data", "comissao_gerada"), [vendedores, registros, month]);
+  const paymentBars = useMemo(() => buildTikTokDailyBars(vendedores, pagamentos, month, "data_recebimento", "valor"), [vendedores, pagamentos, month]);
+  const [history, setHistory] = useState({ mes: "", meses: [], linhas: [], loading: false, error: "" });
+
+  useEffect(() => {
+    if (subTab !== "resumo") return undefined;
+    let active = true;
+    setHistory((current) => ({ ...current, loading: true, error: "" }));
+    apiFetch(`/api/tiktok/historico/${encodeURIComponent(month)}`)
+      .then((payload) => active && setHistory({ mes: month, meses: payload.meses || [], linhas: payload.linhas || [], loading: false, error: "" }))
+      .catch((error) => active && setHistory((current) => ({ ...current, loading: false, error: error.message })));
+    return () => {
+      active = false;
+    };
+  }, [subTab, month, data]);
+
+  const historyRows = useMemo(() => buildTikTokHistory(history.meses, history.linhas, vendedores), [history, vendedores]);
+
+  // ---------------- Vendedores ----------------
+  const nextColor = TIKTOK_SELLER_COLORS[vendedores.length % TIKTOK_SELLER_COLORS.length];
+  const [newSeller, setNewSeller] = useState({ nome: "", cor: "" });
+  const [sellerDrafts, setSellerDrafts] = useState({});
+
+  const addSeller = async (event) => {
+    event.preventDefault();
+    const nome = newSeller.nome.trim();
+    if (!nome) {
+      showToast("Informe o nome do vendedor.", "error");
+      return;
+    }
+    const ok = await runMutation(
+      () => apiFetch("/api/tiktok/vendedores", { method: "POST", body: JSON.stringify({ nome, cor: newSeller.cor || nextColor }) }),
+      `${nome} adicionado.`
+    );
+    if (ok) setNewSeller({ nome: "", cor: "" });
+  };
+
+  const sellerDraft = (vendedor) => sellerDrafts[vendedor.id] || { nome: vendedor.nome, cor: vendedor.cor };
+  const updateSellerDraft = (vendedor, field, value) => {
+    setSellerDrafts((current) => ({ ...current, [vendedor.id]: { ...sellerDraft(vendedor), [field]: value } }));
+  };
+
+  const saveSeller = async (vendedor) => {
+    const draft = sellerDraft(vendedor);
+    if (!draft.nome.trim()) {
+      showToast("Informe o nome do vendedor.", "error");
+      return;
+    }
+    const ok = await runMutation(
+      () => apiFetch(`/api/tiktok/vendedores/${vendedor.id}`, { method: "PATCH", body: JSON.stringify({ nome: draft.nome.trim(), cor: draft.cor }) }),
+      "Vendedor atualizado."
+    );
+    if (ok) setSellerDrafts((current) => {
+      const next = { ...current };
+      delete next[vendedor.id];
+      return next;
+    });
+  };
+
+  const toggleSeller = (vendedor) => runMutation(
+    () => apiFetch(`/api/tiktok/vendedores/${vendedor.id}`, { method: "PATCH", body: JSON.stringify({ ativo: !vendedor.ativo }) }),
+    vendedor.ativo ? `${vendedor.nome} desativado.` : `${vendedor.nome} reativado.`
   );
-  const expensesByCategory = useMemo(() => {
-    const grouped = data.expenses.reduce((accumulator, item) => {
-      const key = item.category || "Sem categoria";
-      accumulator[key] = (accumulator[key] || 0) + item.amount;
-      return accumulator;
-    }, {});
-    return Object.entries(grouped).sort((left, right) => right[1] - left[1]).map(([label, value]) => ({ label, value }));
-  }, [data.expenses]);
+
+  const deleteSeller = (vendedor) => {
+    askDelete("Excluir vendedor", `Excluir ${vendedor.nome}? Esta ação não pode ser desfeita.`, () =>
+      runMutation(() => apiFetch(`/api/tiktok/vendedores/${vendedor.id}`, { method: "DELETE" }), `${vendedor.nome} excluído.`)
+    );
+  };
+
+  const aReceberHint = aReceber.length ? "Comissão gerada − pagamentos" : "Lance a comissão para calcular";
 
   return (
     <>
       <AreaToast toast={toast} />
+
+      {confirm ? (
+        <ConfirmDialog
+          title={confirm.title}
+          message={confirm.message}
+          busy={isSaving}
+          onClose={() => setConfirm(null)}
+          actions={[{
+            label: "Excluir",
+            tone: "danger",
+            onClick: async () => {
+              await confirm.onConfirm();
+              setConfirm(null);
+            },
+          }]}
+        />
+      ) : null}
+
+      <div className="tiktok-sheet-toolbar">
+        <MonthNav month={month} onMonthChange={onMonthChange} />
+      </div>
 
       <AreaSubTabs tabs={TIKTOK_SUBTABS} active={subTab} onChange={setSubTab} label="Seções do TikTok" />
 
       {loadError ? (
         <p className="dashboard-source-warning" role="alert">
           Não foi possível carregar o TikTok: {loadError}{" "}
-          <button type="button" className="ghost-button" onClick={onReload}>Tentar novamente</button>
+          <button type="button" className="ghost-button" onClick={onReload}>Tentar de novo</button>
         </p>
       ) : null}
 
-      {subTab === "planilha" ? (
+      {subTab === "lancamentos" ? (
         <>
-          <SummaryCards
-            className="is-single"
-            cards={[{ label: "Receitas do mês", value: summary.revenue, tone: "card-green", icon: FaCircleArrowUp, hint: `${getMonthLabel(month)} · soma da planilha` }]}
-          />
-
-          <div className="card tiktok-sheet-card">
-            <div className="tiktok-sheet-toolbar">
-              <MonthNav month={month} onMonthChange={onMonthChange} />
-              {isAddingSeller ? (
-                <form className="tiktok-add-seller" onSubmit={handleAddSeller}>
-                  <input
-                    style={areaFieldStyle}
-                    value={newSellerName}
-                    maxLength={60}
-                    autoFocus
-                    placeholder="Nome do vendedor"
-                    aria-label="Nome do novo vendedor"
-                    onChange={(event) => setNewSellerName(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") setIsAddingSeller(false);
-                    }}
-                  />
-                  <button type="submit" className="auth-submit" disabled={isMutatingSellers || !newSellerName.trim()}>Adicionar</button>
-                  <button type="button" className="ghost-button" onClick={() => setIsAddingSeller(false)} aria-label="Cancelar">×</button>
-                </form>
-              ) : (
-                <button type="button" className="auth-submit tiktok-add-seller-btn" onClick={() => setIsAddingSeller(true)}>
-                  + Adicionar vendedor
-                </button>
-              )}
+          <div className="card area-form-card" ref={dayFormRef}>
+            <div className="area-form-header">
+              <strong>Desempenho do dia</strong>
+              <p>Vídeos, vendas e comissão gerada não são dinheiro ainda: só os pagamentos entram nas receitas.</p>
             </div>
+            <form onSubmit={saveDay} className="tiktok-day-form">
+              <div className="area-field tiktok-day-date">
+                <label htmlFor="tiktok-day-date">Data</label>
+                <input id="tiktok-day-date" type="date" style={areaFieldStyle} value={dayDate} onChange={(event) => changeDayDate(event.target.value)} required />
+              </div>
 
-            {isLoading ? (
-              <p className="tiktok-sheet-empty">Carregando planilha...</p>
-            ) : !sellers.length ? (
-              <p className="tiktok-sheet-empty">Nenhum vendedor nesta planilha. Clique em “Adicionar vendedor” para criar a primeira coluna.</p>
-            ) : (
-              <div className="tiktok-sheet-scroll" ref={tableRef}>
-                <table className="tiktok-sheet" style={{ "--seller-count": sellers.length }}>
-                  <thead>
-                    <tr>
-                      <th className="tiktok-col-date" scope="col">Data</th>
-                      {sellers.map((seller) => (
-                        <th key={seller.id} scope="col" className={`tiktok-col-seller${seller.archived ? " is-archived" : ""}`}>
-                          <SellerHeader
-                            seller={seller}
-                            onRename={handleRenameSeller}
-                            onArchive={handleArchiveSeller}
-                            onRestore={handleRestoreSeller}
-                            disabled={isMutatingSellers}
-                          />
-                        </th>
-                      ))}
-                      <th className="tiktok-col-total" scope="col">Total diário</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sheet.days.map((day, rowIndex) => (
-                      <tr key={day.date} className={`${day.isWeekend ? "is-weekend" : ""}${day.date === todayKey ? " is-today" : ""}`}>
-                        <th scope="row" className="tiktok-col-date">
-                          <small className="tiktok-day">{day.label}</small>
-                          <small className="tiktok-weekday">{day.weekday}</small>
-                        </th>
-                        {sellers.map((seller, colIndex) => {
-                          const key = cellKey(seller.id, day.date);
-                          const value = drafts[key] ?? formatMoneyInput(salesMap.get(key));
-                          const status = cellStatus[key];
-                          return (
-                            <td key={seller.id} className={`tiktok-cell${status ? ` is-${status}` : ""}`}>
-                              <input
-                                type="text"
-                                inputMode="decimal"
-                                autoComplete="off"
-                                data-row={rowIndex}
-                                data-col={colIndex}
-                                aria-label={`${seller.name} em ${formatDate(day.date)}`}
-                                placeholder="-"
-                                value={value}
-                                onChange={(event) => handleCellChange(seller.id, day.date, event.target.value)}
-                                onBlur={() => handleCellBlur(seller.id, day.date)}
-                                onFocus={(event) => event.target.select()}
-                                onKeyDown={(event) => handleCellKeyDown(event, rowIndex, colIndex, seller.id, day.date)}
-                              />
-                            </td>
-                          );
-                        })}
-                        <td className={`tiktok-col-total${day.total ? "" : " is-zero"}`}>{day.total ? formatMoneyInput(day.total) : "-"}</td>
+              {dayVendedores.length ? (
+                <div className="area-table-wrap">
+                  <table className="personal-table area-table tiktok-day-table">
+                    <thead>
+                      <tr>
+                        <th>Vendedor</th>
+                        <th>Vídeos</th>
+                        <th>Vendas</th>
+                        <th>Comissão gerada</th>
+                        <th>Gasto</th>
+                        <th>Descrição do gasto</th>
+                        <th>Observação</th>
                       </tr>
-                    ))}
-                  </tbody>
+                    </thead>
+                    <tbody>
+                      {dayVendedores.map((vendedor) => {
+                        const row = dayRows[vendedor.id] || EMPTY_DAY_ROW;
+                        const field = (name, label, props) => (
+                          <input
+                            style={areaFieldStyle}
+                            value={row[name]}
+                            onChange={(event) => updateDayField(vendedor.id, name, event.target.value)}
+                            aria-label={`${label} de ${vendedor.nome}`}
+                            {...props}
+                          />
+                        );
+                        return (
+                          <tr key={vendedor.id}>
+                            <td><SellerName vendedor={vendedor} /></td>
+                            <td>{field("videos_postados", "Vídeos postados", { inputMode: "numeric", placeholder: "0", className: "tiktok-num-input" })}</td>
+                            <td>{field("vendas", "Vendas", { inputMode: "numeric", placeholder: "0", className: "tiktok-num-input" })}</td>
+                            <td>{field("comissao_gerada", "Comissão gerada", { inputMode: "decimal", placeholder: "0,00", className: "tiktok-money-input" })}</td>
+                            <td>{field("gasto", "Gasto", { inputMode: "decimal", placeholder: "0,00", className: "tiktok-money-input" })}</td>
+                            <td>{field("gasto_descricao", "Descrição do gasto", { maxLength: 120, placeholder: "Ex.: créditos Google Flow" })}</td>
+                            <td>{field("obs", "Observação", { maxLength: 300, placeholder: "Opcional" })}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p style={{ margin: 0, color: "var(--muted)" }}>Nenhum vendedor ativo. Cadastre na aba Vendedores.</p>
+              )}
+
+              <div className="area-form-actions">
+                <button type="submit" className="auth-submit" disabled={isSaving || !dayVendedores.length}>
+                  {isSaving ? "Salvando..." : `Salvar ${formatDate(dayDate)}`}
+                </button>
+              </div>
+              <p className="area-form-note">Salvar de novo o mesmo dia atualiza os valores. Linha toda em branco remove o registro do vendedor nesse dia.</p>
+            </form>
+          </div>
+
+          <div className="card">
+            <h2>Registros de {getMonthLabel(month)}</h2>
+            <div className="area-table-wrap">
+              <table className="personal-table area-table">
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Vendedor</th>
+                    <th>Vídeos</th>
+                    <th>Vendas</th>
+                    <th>Comissão</th>
+                    <th>Gasto</th>
+                    <th>Observação</th>
+                    <th>Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {isLoading && !registros.length ? (
+                    <tr><td colSpan="8" style={{ textAlign: "center" }}>Carregando registros...</td></tr>
+                  ) : registros.length ? (
+                    registros.map((registro) => {
+                      const vendedor = findVendedor(registro.vendedor_id);
+                      return (
+                        <tr key={registro.id} className={registro.data === dayDate ? "is-current" : ""}>
+                          <td>{formatDate(registro.data)}</td>
+                          <td><SellerName vendedor={vendedor} /></td>
+                          <td>{formatInt(registro.videos_postados)}</td>
+                          <td>{formatInt(registro.vendas)}</td>
+                          <td>{currency(registro.comissao_gerada)}</td>
+                          <td>{registro.gasto ? `${currency(registro.gasto)}${registro.gasto_descricao ? ` · ${registro.gasto_descricao}` : ""}` : "-"}</td>
+                          <td>{registro.obs || "-"}</td>
+                          <td>
+                            <RowActions
+                              label={`registro de ${vendedor.nome} em ${formatDate(registro.data)}`}
+                              onEdit={() => editRegistro(registro)}
+                              onDelete={() => deleteRegistro(registro)}
+                              disabled={isSaving}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr><td colSpan="8" style={{ textAlign: "center" }}>Nenhum registro de desempenho neste mês.</td></tr>
+                  )}
+                </tbody>
+                {registros.length ? (
                   <tfoot>
                     <tr>
-                      <th scope="row" className="tiktok-col-date">Total do mês</th>
-                      {sellers.map((seller, index) => (
-                        <td key={seller.id}>{formatMoneyInput(sheet.sellerTotals[index]?.total || 0)}</td>
-                      ))}
-                      <td className="tiktok-col-total tiktok-grand-total">{formatMoneyInput(sheet.grandTotal)}</td>
+                      <td colSpan="2">Total do mês</td>
+                      <td>{formatInt(totals.videos)}</td>
+                      <td>{formatInt(totals.vendas)}</td>
+                      <td>{currency(totals.comissao)}</td>
+                      <td>{currency(totals.gasto)}</td>
+                      <td colSpan="2" />
                     </tr>
                   </tfoot>
-                </table>
-              </div>
-            )}
-
-            <div className="tiktok-sheet-footer">
-              <small>Digite direto na célula, salva automaticamente. Enter/↓ desce, ↑ sobe, Esc desfaz. Clique no nome para renomear.</small>
-              {restorableSellers.length ? (
-                <div className="tiktok-archived-list">
-                  <small>Removidos:</small>
-                  {restorableSellers.map((seller) => (
-                    <button key={seller.id} type="button" className="ghost-button" onClick={() => handleRestoreSeller(seller)} disabled={isMutatingSellers}>
-                      ↺ {seller.name}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
+                ) : null}
+              </table>
             </div>
           </div>
         </>
       ) : null}
 
-      {subTab === "despesas" ? (
-        <div className="card">
-          <div className="tiktok-expenses-head">
-            <MonthNav month={month} onMonthChange={onMonthChange} />
-            <div className="expense-totals">
-              <div className="is-overdue"><small>Despesas do TikTok</small><strong>{currency(summary.expenses)}</strong></div>
+      {subTab === "pagamentos" ? (
+        <>
+          <SummaryCards className="tiktok-summary-cards"
+            cards={[
+              { label: "Recebido no mês", value: totals.recebido, tone: "card-green", icon: FaCircleArrowUp, hint: "Entra nas receitas do Dashboard" },
+              { label: "A receber (acumulado)", value: totals.aReceber, tone: "card-blue", icon: FaHourglassHalf, hint: aReceberHint },
+            ]}
+          />
+
+          {sellerRows.length ? (
+            <div className="card">
+              <h2>Por vendedor</h2>
+              <div className="area-table-wrap">
+                <table className="personal-table area-table area-table-compact">
+                  <thead>
+                    <tr>
+                      <th>Vendedor</th>
+                      <th>Recebido no mês</th>
+                      <th>A receber</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sellerRows.map((row) => (
+                      <tr key={row.vendedor.id}>
+                        <td><SellerName vendedor={row.vendedor} /></td>
+                        <td>{currency(row.recebido)}</td>
+                        <td>
+                          {currency(row.aReceber)}
+                          {row.aReceberDesde ? <small className="tiktok-muted"> desde {formatDate(row.aReceberDesde)}</small> : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <td>Total</td>
+                      <td>{currency(totals.recebido)}</td>
+                      <td>{currency(totals.aReceber)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="card area-form-card" ref={paymentFormRef}>
+            <div className="area-form-header">
+              <strong>{editingPaymentId ? "Editar pagamento" : "Novo pagamento"}</strong>
+              <p>Dinheiro que caiu na conta (normalmente às quartas-feiras), separado por vendedor.</p>
+            </div>
+            <form className="area-form-grid" onSubmit={savePayment}>
+              <div className="area-field">
+                <label htmlFor="tiktok-payment-date">Data que caiu</label>
+                <input
+                  id="tiktok-payment-date"
+                  type="date"
+                  style={areaFieldStyle}
+                  value={paymentForm.data_recebimento}
+                  onChange={(event) => setPaymentForm((current) => ({ ...current, data_recebimento: event.target.value }))}
+                  required
+                />
+              </div>
+              <div className="area-field">
+                <label htmlFor="tiktok-payment-seller">Vendedor</label>
+                <select
+                  id="tiktok-payment-seller"
+                  style={areaFieldStyle}
+                  value={paymentForm.vendedor_id}
+                  onChange={(event) => setPaymentForm((current) => ({ ...current, vendedor_id: event.target.value }))}
+                  required
+                >
+                  <option value="">Selecione</option>
+                  {paymentVendedores.map((vendedor) => (
+                    <option key={vendedor.id} value={vendedor.id}>{vendedor.nome}{vendedor.ativo ? "" : " (inativo)"}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="area-field">
+                <label htmlFor="tiktok-payment-value">Valor</label>
+                <input
+                  id="tiktok-payment-value"
+                  inputMode="decimal"
+                  placeholder="0,00"
+                  style={areaFieldStyle}
+                  value={paymentForm.valor}
+                  onChange={(event) => setPaymentForm((current) => ({ ...current, valor: event.target.value }))}
+                  required
+                />
+              </div>
+              <div className="area-field area-field-wide">
+                <label htmlFor="tiktok-payment-obs">Observação (opcional)</label>
+                <input
+                  id="tiktok-payment-obs"
+                  style={areaFieldStyle}
+                  maxLength={300}
+                  value={paymentForm.obs}
+                  onChange={(event) => setPaymentForm((current) => ({ ...current, obs: event.target.value }))}
+                />
+              </div>
+              <div className="area-form-actions">
+                <button type="submit" className="auth-submit" disabled={isSaving}>
+                  {isSaving ? "Salvando..." : editingPaymentId ? "Salvar alterações" : "Adicionar pagamento"}
+                </button>
+                {editingPaymentId ? <button type="button" className="auth-outline-button" onClick={resetPaymentForm}>Cancelar</button> : null}
+              </div>
+            </form>
+          </div>
+
+          <div className="card">
+            <h2>Pagamentos de {getMonthLabel(month)}</h2>
+            <div className="area-table-wrap">
+              <table className="personal-table area-table">
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Vendedor</th>
+                    <th>Valor</th>
+                    <th>Observação</th>
+                    <th>Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {isLoading && !pagamentos.length ? (
+                    <tr><td colSpan="5" style={{ textAlign: "center" }}>Carregando pagamentos...</td></tr>
+                  ) : pagamentos.length ? (
+                    pagamentos.map((pagamento) => {
+                      const vendedor = findVendedor(pagamento.vendedor_id);
+                      return (
+                        <tr key={pagamento.id} className={pagamento.id === editingPaymentId ? "is-current" : ""}>
+                          <td>{formatDate(pagamento.data_recebimento)}</td>
+                          <td><SellerName vendedor={vendedor} /></td>
+                          <td>{currency(pagamento.valor)}</td>
+                          <td>{pagamento.obs || "-"}</td>
+                          <td>
+                            <RowActions
+                              label={`pagamento de ${vendedor.nome} em ${formatDate(pagamento.data_recebimento)}`}
+                              onEdit={() => editPayment(pagamento)}
+                              onDelete={() => deletePayment(pagamento)}
+                              disabled={isSaving}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr><td colSpan="5" style={{ textAlign: "center" }}>Nenhum pagamento neste mês.</td></tr>
+                  )}
+                </tbody>
+                {pagamentos.length ? (
+                  <tfoot>
+                    <tr>
+                      <td colSpan="2">Total do mês</td>
+                      <td>{currency(totals.recebido)}</td>
+                      <td colSpan="2" />
+                    </tr>
+                  </tfoot>
+                ) : null}
+              </table>
             </div>
           </div>
-          <p className="area-form-note" style={{ margin: "12px 0" }}>
-            Controle próprio: não entra nas despesas gerais do Dashboard nem nas despesas do Uber.
-          </p>
-          <form onSubmit={handleExpenseSubmit} className="area-table-wrap">
-            <table className="personal-table area-table">
-              <thead>
-                <tr>
-                  <th>Descrição</th>
-                  <th>Valor</th>
-                  <th>Data</th>
-                  <th>Categoria</th>
-                  <th>Ações</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>
-                    <input style={areaFieldStyle} value={expenseForm.description} maxLength={120} placeholder="Ex.: Impulsionamento" onChange={(event) => updateExpenseField("description", event.target.value)} required aria-label="Descrição da despesa" />
-                  </td>
-                  <td>
-                    <input style={areaFieldStyle} inputMode="decimal" value={expenseForm.amount} placeholder="0,00" onChange={(event) => updateExpenseField("amount", event.target.value)} required aria-label="Valor da despesa" />
-                  </td>
-                  <td>
-                    <input type="date" style={areaFieldStyle} value={expenseForm.date} onChange={(event) => updateExpenseField("date", event.target.value)} required aria-label="Data da despesa" />
-                  </td>
-                  <td>
-                    <input list="tiktok-expense-categories" style={areaFieldStyle} value={expenseForm.category} maxLength={60} placeholder="Categoria" onChange={(event) => updateExpenseField("category", event.target.value)} aria-label="Categoria da despesa" />
-                    <datalist id="tiktok-expense-categories">
-                      {TIKTOK_EXPENSE_CATEGORIES.map((category) => <option key={category} value={category} />)}
-                    </datalist>
-                  </td>
-                  <td>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      <button type="submit" className="auth-submit" disabled={isSavingExpense}>
-                        {isSavingExpense ? "Salvando..." : editingExpenseId ? "Salvar" : "Adicionar"}
-                      </button>
-                      {editingExpenseId ? (
-                        <button type="button" className="auth-outline-button" onClick={resetExpenseForm}>Cancelar</button>
-                      ) : null}
-                    </div>
-                  </td>
-                </tr>
-                {data.expenses.length ? (
-                  data.expenses.map((item) => (
-                    <tr key={item.id}>
-                      <td>{item.description}</td>
-                      <td>{currency(item.amount)}</td>
-                      <td>{formatDate(item.date)}</td>
-                      <td>{item.category || "-"}</td>
-                      <td>
-                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                          <button type="button" className="password-btn icon-action-btn" onClick={() => handleEditExpense(item)} title="Editar" aria-label={`Editar ${item.description}`}>✏️</button>
-                          <button type="button" className="logout-btn icon-action-btn" onClick={() => handleDeleteExpense(item)} disabled={isSavingExpense} title="Excluir" aria-label={`Excluir ${item.description}`}>🗑️</button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td colSpan="5" style={{ textAlign: "center" }}>Nenhuma despesa do TikTok neste mês.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </form>
-        </div>
+        </>
       ) : null}
 
       {subTab === "resumo" ? (
         <>
-          <div className="tiktok-resumo-head">
-            <MonthNav month={month} onMonthChange={onMonthChange} />
-          </div>
           <SummaryCards
+            className="tiktok-summary-cards"
             cards={[
-              { label: "Receitas do TikTok", value: summary.revenue, tone: "card-green", icon: FaCircleArrowUp },
-              { label: "Despesas do TikTok", value: summary.expenses, tone: "card-red", icon: FaCircleArrowDown },
-              { label: "Resultado líquido", value: summary.net, tone: "card-blue", icon: FaArrowTrendUp },
+              { label: "Recebido no mês", value: totals.recebido, tone: "card-green", icon: FaCircleArrowUp, hint: "Só pagamentos · vai para o Dashboard" },
+              { label: "Comissão gerada no mês", value: totals.comissao, tone: "card-blue", icon: FaArrowTrendUp, hint: "Ainda não é dinheiro" },
+              { label: "A receber (acumulado)", value: totals.aReceber, tone: "card-blue", icon: FaHourglassHalf, hint: aReceberHint },
+              { label: "Vídeos postados no mês", value: totals.videos, display: formatInt(totals.videos), tone: "card-blue", icon: FaVideo },
+              { label: "Vendas no mês", value: totals.vendas, display: formatInt(totals.vendas), tone: "card-blue", icon: FaBagShopping, hint: `${formatRatio(totals.vendasPorVideo)} por vídeo` },
             ]}
           />
-          <div className="area-two-columns">
-            <div className="card">
-              <h2>Vendas por vendedor</h2>
-              {sellerRanking.length ? (
-                <ul className="tiktok-ranking">
-                  {sellerRanking.map(({ seller, total }) => {
-                    const share = summary.revenue > 0 ? (total / summary.revenue) * 100 : 0;
-                    return (
-                      <li key={seller.id}>
-                        <SellerAvatar seller={seller} size={30} />
-                        <div className="tiktok-ranking-main">
-                          <div className="tiktok-ranking-line">
-                            <strong>{seller.name}</strong>
-                            <strong>{currency(total)}</strong>
-                          </div>
-                          <div className="tiktok-ranking-bar" aria-hidden="true">
-                            <i style={{ width: `${share}%`, background: sellerColor(seller) }} />
-                          </div>
-                          <small>{share.toFixed(1)}% das vendas</small>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (
-                <p style={{ margin: 0, color: "var(--muted)" }}>Nenhum vendedor com vendas neste mês.</p>
-              )}
+
+          <div className="card">
+            <h2>Por vendedor · {getMonthLabel(month)}</h2>
+            <div className="area-table-wrap">
+              <table className="personal-table area-table tiktok-seller-table">
+                <thead>
+                  <tr>
+                    <th>Vendedor</th>
+                    <th>Vídeos</th>
+                    <th>Vendas</th>
+                    <th>Vendas/vídeo</th>
+                    <th>Comissão gerada</th>
+                    <th>Comissão/venda</th>
+                    <th>Gasto</th>
+                    <th>Recebido no mês</th>
+                    <th>A receber</th>
+                    <th>Lucro</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sellerRows.length ? (
+                    sellerRows.map((row) => (
+                      <tr key={row.vendedor.id}>
+                        <td><SellerName vendedor={row.vendedor} /></td>
+                        <td>{formatInt(row.videos)}</td>
+                        <td>{formatInt(row.vendas)}</td>
+                        <td>{formatRatio(row.vendasPorVideo)}</td>
+                        <td>{currency(row.comissao)}</td>
+                        <td>{row.comissaoPorVenda === null ? "—" : currency(row.comissaoPorVenda)}</td>
+                        <td>{currency(row.gasto)}</td>
+                        <td>{currency(row.recebido)}</td>
+                        <td>{currency(row.aReceber)}</td>
+                        <td className={row.lucro < 0 ? "tiktok-negative" : ""}>{currency(row.lucro)}</td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr><td colSpan="10" style={{ textAlign: "center" }}>Nenhum vendedor cadastrado.</td></tr>
+                  )}
+                </tbody>
+                {sellerRows.length ? (
+                  <tfoot>
+                    <tr>
+                      <td>Total</td>
+                      <td>{formatInt(totals.videos)}</td>
+                      <td>{formatInt(totals.vendas)}</td>
+                      <td>{formatRatio(totals.vendasPorVideo)}</td>
+                      <td>{currency(totals.comissao)}</td>
+                      <td>{totals.comissaoPorVenda === null ? "—" : currency(totals.comissaoPorVenda)}</td>
+                      <td>{currency(totals.gasto)}</td>
+                      <td>{currency(totals.recebido)}</td>
+                      <td>{currency(totals.aReceber)}</td>
+                      <td>{currency(totals.lucro)}</td>
+                    </tr>
+                  </tfoot>
+                ) : null}
+              </table>
             </div>
-            <div className="card">
-              <h2>Despesas por categoria</h2>
-              <DonutChart segments={expensesByCategory} total={summary.expenses} emptyText="Nenhuma despesa do TikTok neste mês." />
+            <p className="area-form-note">Lucro = recebido no mês − gasto. O gasto do TikTok aparece só aqui, não nas despesas gerais.</p>
+          </div>
+
+          <div className="area-two-columns">
+            <DailyBarsChart title="Comissão gerada por dia" bars={commissionBars} vendedores={vendedores} emptyText="Sem comissão lançada neste mês." />
+            <DailyBarsChart title="Pagamentos recebidos por dia" bars={paymentBars} vendedores={vendedores} emptyText="Sem pagamentos neste mês." />
+          </div>
+
+          <div className="card">
+            <h2>Histórico (últimos 12 meses)</h2>
+            {history.error ? <p className="dashboard-source-warning" role="alert">Não foi possível carregar o histórico: {history.error}</p> : null}
+            <div className="area-table-wrap">
+              <table className="personal-table area-table tiktok-history-table">
+                <thead>
+                  <tr>
+                    <th>Mês</th>
+                    <th>Vendedor</th>
+                    <th>Recebido</th>
+                    <th>Comissão gerada</th>
+                    <th>Vídeos</th>
+                    <th>Vendas</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {history.loading && !historyRows.length ? (
+                    <tr><td colSpan="6" style={{ textAlign: "center" }}>Carregando histórico...</td></tr>
+                  ) : (
+                    historyRows.map((item) => {
+                      const isCurrent = item.mes === month;
+                      if (!item.rows.length) {
+                        return (
+                          <tr key={item.mes} className={isCurrent ? "is-current" : ""}>
+                            <td className="area-month-cell">{getMonthLabel(item.mes)}</td>
+                            <td colSpan="5" style={{ color: "var(--muted)" }}>Sem lançamentos</td>
+                          </tr>
+                        );
+                      }
+                      return (
+                        <React.Fragment key={item.mes}>
+                          {item.rows.map((row, index) => (
+                            <tr key={`${item.mes}-${row.vendedor.id}`} className={isCurrent ? "is-current" : ""}>
+                              {index === 0 ? <td className="area-month-cell" rowSpan={item.rows.length + 1}>{getMonthLabel(item.mes)}</td> : null}
+                              <td><SellerName vendedor={row.vendedor} /></td>
+                              <td>{currency(row.recebido)}</td>
+                              <td>{currency(row.comissao)}</td>
+                              <td>{formatInt(row.videos)}</td>
+                              <td>{formatInt(row.vendas)}</td>
+                            </tr>
+                          ))}
+                          <tr className={`tiktok-history-total${isCurrent ? " is-current" : ""}`}>
+                            <td>Total do mês</td>
+                            <td>{currency(item.total.recebido)}</td>
+                            <td>{currency(item.total.comissao)}</td>
+                            <td>{formatInt(item.total.videos)}</td>
+                            <td>{formatInt(item.total.vendas)}</td>
+                          </tr>
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : null}
+
+      {subTab === "vendedores" ? (
+        <>
+          <div className="card area-form-card">
+            <div className="area-form-header">
+              <strong>Novo vendedor</strong>
+              <p>Vendedor com lançamentos não pode ser excluído, só desativado (o histórico é preservado).</p>
+            </div>
+            <form className="area-form-grid" onSubmit={addSeller}>
+              <div className="area-field">
+                <label htmlFor="tiktok-new-seller">Nome</label>
+                <input
+                  id="tiktok-new-seller"
+                  style={areaFieldStyle}
+                  maxLength={60}
+                  placeholder="Ex.: Laura"
+                  value={newSeller.nome}
+                  onChange={(event) => setNewSeller((current) => ({ ...current, nome: event.target.value }))}
+                />
+              </div>
+              <div className="area-field">
+                <label htmlFor="tiktok-new-seller-color">Cor</label>
+                <input
+                  id="tiktok-new-seller-color"
+                  type="color"
+                  className="tiktok-color-input"
+                  value={newSeller.cor || nextColor}
+                  onChange={(event) => setNewSeller((current) => ({ ...current, cor: event.target.value }))}
+                />
+              </div>
+              <div className="area-form-actions">
+                <button type="submit" className="auth-submit" disabled={isSaving}>Adicionar vendedor</button>
+              </div>
+            </form>
+          </div>
+
+          <div className="card">
+            <h2>Vendedores</h2>
+            <div className="area-table-wrap">
+              <table className="personal-table area-table tiktok-sellers-table">
+                <thead>
+                  <tr>
+                    <th>Cor</th>
+                    <th>Nome</th>
+                    <th>Situação</th>
+                    <th>Lançamentos</th>
+                    <th>Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {vendedores.length ? (
+                    vendedores.map((vendedor) => {
+                      const draft = sellerDraft(vendedor);
+                      const changed = draft.nome.trim() !== vendedor.nome || draft.cor !== vendedor.cor;
+                      return (
+                        <tr key={vendedor.id}>
+                          <td>
+                            <input
+                              type="color"
+                              className="tiktok-color-input"
+                              value={draft.cor}
+                              onChange={(event) => updateSellerDraft(vendedor, "cor", event.target.value)}
+                              aria-label={`Cor de ${vendedor.nome}`}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              style={areaFieldStyle}
+                              maxLength={60}
+                              value={draft.nome}
+                              onChange={(event) => updateSellerDraft(vendedor, "nome", event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" && changed) saveSeller(vendedor);
+                              }}
+                              aria-label={`Nome de ${vendedor.nome}`}
+                            />
+                          </td>
+                          <td>
+                            <span className={`status-pill ${vendedor.ativo ? "paid" : "pending"}`}>{vendedor.ativo ? "Ativo" : "Inativo"}</span>
+                          </td>
+                          <td>{formatInt(vendedor.lancamentos)}</td>
+                          <td>
+                            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                              <button type="button" className="auth-submit tiktok-small-btn" disabled={!changed || isSaving} onClick={() => saveSeller(vendedor)}>
+                                Salvar
+                              </button>
+                              <button type="button" className="auth-outline-button tiktok-small-btn" disabled={isSaving} onClick={() => toggleSeller(vendedor)}>
+                                {vendedor.ativo ? "Desativar" : "Ativar"}
+                              </button>
+                              <button
+                                type="button"
+                                className="logout-btn icon-action-btn"
+                                disabled={isSaving || vendedor.lancamentos > 0}
+                                onClick={() => deleteSeller(vendedor)}
+                                title={vendedor.lancamentos > 0 ? "Tem lançamentos: só é possível desativar" : "Excluir"}
+                                aria-label={`Excluir ${vendedor.nome}`}
+                              >
+                                🗑️
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr><td colSpan="5" style={{ textAlign: "center" }}>{isLoading ? "Carregando..." : "Nenhum vendedor cadastrado."}</td></tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </>

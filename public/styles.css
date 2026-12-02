@@ -6951,3 +6951,203 @@ select {
     margin: 6px 0 0;
   }
 }
+
+/* Módulo TikTok Shop: lançamentos, pagamentos, resumo e vendedores */
+.summary-grid.dashboard-summary-cards.tiktok-summary-cards {
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+
+.tiktok-seller-cell,
+.card .tiktok-seller-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+/* .card span é display:block no tema; aqui o nome fica ao lado do avatar. */
+.card .tiktok-seller-cell > span:not(.tiktok-avatar) {
+  display: inline;
+  margin: 0;
+}
+
+.tiktok-inactive-tag,
+.tiktok-muted {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.tiktok-negative {
+  color: #dc2626;
+  font-weight: 700;
+}
+
+.tiktok-day-form {
+  display: grid;
+  gap: 14px;
+  padding: 22px 24px 24px;
+}
+
+.tiktok-day-date {
+  max-width: 220px;
+}
+
+.personal-table.area-table.tiktok-day-table {
+  min-width: 980px;
+}
+
+.tiktok-day-table td {
+  vertical-align: middle;
+}
+
+.tiktok-day-table .tiktok-num-input {
+  width: 80px !important;
+}
+
+.tiktok-day-table .tiktok-money-input {
+  width: 110px !important;
+}
+
+.personal-table.area-table.tiktok-seller-table {
+  min-width: 1040px;
+}
+
+.tiktok-seller-table td,
+.tiktok-seller-table th,
+.tiktok-history-table td {
+  white-space: nowrap;
+}
+
+.tiktok-history-total td {
+  font-weight: 700;
+  border-bottom: 2px solid rgba(100, 116, 139, 0.25);
+}
+
+.tiktok-color-input {
+  width: 44px;
+  height: 36px;
+  padding: 2px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.auth-submit.tiktok-small-btn,
+.auth-outline-button.tiktok-small-btn {
+  padding: 7px 12px;
+  font-size: 0.85rem;
+  border-radius: 10px;
+}
+
+.tiktok-chart-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.tiktok-chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.tiktok-chart-head strong {
+  white-space: nowrap;
+}
+
+.tiktok-chart-head h2 {
+  margin: 0;
+}
+
+.tiktok-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.tiktok-chart-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tiktok-chart-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.tiktok-bars-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+/* Barras finas ancoradas na base; 2px de espaço entre segmentos empilhados (separação também para daltonismo). */
+.tiktok-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 180px;
+  min-width: 420px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid rgba(100, 116, 139, 0.25);
+}
+
+.tiktok-bar-col {
+  position: relative;
+  flex: 1 1 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  cursor: default;
+}
+
+.tiktok-bar-col:hover {
+  background: rgba(100, 116, 139, 0.08);
+  border-radius: 4px;
+}
+
+.tiktok-bar-stack {
+  width: 100%;
+  max-width: 14px;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+}
+
+.tiktok-bar-stack span {
+  display: block;
+  min-height: 2px;
+  flex-basis: 0;
+}
+
+.tiktok-bar-stack span:last-child {
+  border-radius: 4px 4px 0 0;
+}
+
+.tiktok-bar-col small {
+  position: absolute;
+  bottom: -18px;
+  font-size: 0.62rem;
+  color: var(--muted);
+}
+
+.tiktok-bar-col:nth-child(even) small {
+  visibility: hidden;
+}
+
+.auth-submit.tiktok-small-btn:disabled,
+.auth-outline-button.tiktok-small-btn:disabled,
+.tiktok-sellers-table .icon-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}

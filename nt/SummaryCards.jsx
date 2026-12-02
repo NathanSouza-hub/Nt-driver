@@ -30,7 +30,7 @@ export default function SummaryCards({ cards, className = "" }) {
             <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
               <div style={{ display: "grid", gap: 6 }}>
                 <span style={{ color: "rgba(255,255,255,0.82)" }}>{card.label}</span>
-                <strong>{currency(card.value)}</strong>
+                <strong>{card.display !== undefined ? card.display : currency(card.value)}</strong>
                 {card.hint ? <small style={{ color: "rgba(255,255,255,0.78)" }}>{card.hint}</small> : null}
               </div>
               {Icon ? (
