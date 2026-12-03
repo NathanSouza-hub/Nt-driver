@@ -3,8 +3,8 @@
 // Integração com o Dashboard (obrigatória):
 //   Receitas gerais = saldo da Uber (receitas − gastos dos registros diários) + Salário + TikTok (somente pagamentos recebidos)
 //   Despesas gerais = somente a página geral de Despesas (personal_expenses do tipo "saida")
-// Despesas do Uber e gastos do TikTok ficam apenas nas respectivas abas (o gasto do TikTok entra no lucro do Resumo).
-// Comissão gerada no TikTok NÃO é receita: só vira dinheiro quando o pagamento cai na conta.
+// Despesas do Uber ficam apenas na aba Uber.
+// Comissão estimada do TikTok NÃO é receita: só o pagamento que caiu na conta entra no Dashboard.
 
 export const SALARY_RECEIPT_TYPES = [
   { value: "salario", label: "Salário" },
@@ -91,7 +91,10 @@ export function getSalaryTotalForMonth(receipts, monthKey) {
 }
 
 // ---- TikTok Shop ----
-// Desempenho (vídeos, vendas, comissão gerada) NÃO é dinheiro. Só os pagamentos (o que caiu na conta) são receita.
+// Dois controles independentes:
+//   Comissão estimada (registros): acompanha o desempenho. NÃO é dinheiro.
+//   Recebido (pagamentos): o que caiu na conta. É a receita do TikTok no Dashboard.
+// Os recebimentos NUNCA são subtraídos da comissão estimada (não existe saldo "a receber").
 // Paleta dos vendedores (validada para daltonismo/contraste; Laura = verde, Isabella = laranja).
 export const TIKTOK_SELLER_COLORS = ["#16a34a", "#ea580c", "#2563eb", "#db2777", "#0891b2", "#7c3aed"];
 
@@ -102,42 +105,28 @@ export function getTikTokReceivedTotal(pagamentos = [], monthKey) {
   return sumAmounts(pagamentos.filter((item) => inMonth(item.data_recebimento, monthKey)), "valor");
 }
 
-// Divisão segura para as métricas por vídeo/por venda (sem vídeos ou sem vendas = sem métrica).
-export function safeRatio(numerator, denominator, digits = 2) {
-  if (!denominator) return null;
-  const factor = 10 ** digits;
-  return Math.round((Number(numerator) / Number(denominator)) * factor) / factor;
+// Comissão estimada do mês = soma da comissão lançada nos registros de desempenho.
+export function getTikTokEstimatedCommission(registros = [], monthKey) {
+  return sumAmounts(registros.filter((item) => inMonth(item.data, monthKey)), "comissao_gerada");
 }
 
-// Uma linha por vendedor (ativos + quem tem algo no mês): vídeos, vendas, comissão, gasto, recebido, a receber e lucro.
-export function buildTikTokSellerRows(vendedores = [], registros = [], pagamentos = [], aReceber = [], monthKey) {
+// Uma linha por vendedor (ativos + quem tem algo no mês): vídeos, vendas, comissão estimada e recebido.
+// Comissão e recebido são somados separadamente; um nunca altera o outro.
+export function buildTikTokSellerRows(vendedores = [], registros = [], pagamentos = [], monthKey) {
   const monthRegistros = registros.filter((item) => inMonth(item.data, monthKey));
   const monthPagamentos = pagamentos.filter((item) => inMonth(item.data_recebimento, monthKey));
-  const aReceberById = new Map(aReceber.map((item) => [Number(item.vendedor_id), item]));
 
   return vendedores
     .map((vendedor) => {
       const own = monthRegistros.filter((item) => Number(item.vendedor_id) === vendedor.id);
       const ownPagamentos = monthPagamentos.filter((item) => Number(item.vendedor_id) === vendedor.id);
-      const videos = own.reduce((sum, item) => sum + (Number(item.videos_postados) || 0), 0);
-      const vendas = own.reduce((sum, item) => sum + (Number(item.vendas) || 0), 0);
-      const comissao = sumAmounts(own, "comissao_gerada");
-      const gasto = sumAmounts(own, "gasto");
-      const recebido = sumAmounts(ownPagamentos, "valor");
-      const receber = aReceberById.get(vendedor.id);
       return {
         vendedor,
-        videos,
-        vendas,
-        vendasPorVideo: safeRatio(vendas, videos),
-        comissao,
-        comissaoPorVenda: safeRatio(comissao, vendas),
-        gasto,
-        recebido,
-        aReceber: receber ? roundMoney(receber.a_receber) : 0,
-        aReceberDesde: receber ? receber.desde : "",
-        lucro: roundMoney(recebido - gasto),
-        hasActivity: own.length > 0 || ownPagamentos.length > 0 || Boolean(receber),
+        videos: own.reduce((sum, item) => sum + (Number(item.videos_postados) || 0), 0),
+        vendas: own.reduce((sum, item) => sum + (Number(item.vendas) || 0), 0),
+        comissao: sumAmounts(own, "comissao_gerada"),
+        recebido: sumAmounts(ownPagamentos, "valor"),
+        hasActivity: own.length > 0 || ownPagamentos.length > 0,
       };
     })
     .filter((row) => row.vendedor.ativo || row.hasActivity);
@@ -145,65 +134,12 @@ export function buildTikTokSellerRows(vendedores = [], registros = [], pagamento
 
 // Totais do mês a partir das linhas por vendedor.
 export function getTikTokMonthTotals(rows = []) {
-  const videos = rows.reduce((sum, row) => sum + row.videos, 0);
-  const vendas = rows.reduce((sum, row) => sum + row.vendas, 0);
-  const comissao = sumAmounts(rows, "comissao");
-  const gasto = sumAmounts(rows, "gasto");
-  const recebido = sumAmounts(rows, "recebido");
   return {
-    videos,
-    vendas,
-    vendasPorVideo: safeRatio(vendas, videos),
-    comissao,
-    comissaoPorVenda: safeRatio(comissao, vendas),
-    gasto,
-    recebido,
-    aReceber: sumAmounts(rows, "aReceber"),
-    lucro: roundMoney(recebido - gasto),
+    videos: rows.reduce((sum, row) => sum + row.videos, 0),
+    vendas: rows.reduce((sum, row) => sum + row.vendas, 0),
+    comissao: sumAmounts(rows, "comissao"),
+    recebido: sumAmounts(rows, "recebido"),
   };
-}
-
-// Barras dia a dia empilhadas por vendedor. dateKey/valueKey escolhem a série (comissão ou pagamentos).
-export function buildTikTokDailyBars(vendedores = [], items = [], monthKey, dateKey, valueKey) {
-  const byDay = new Map();
-  items
-    .filter((item) => inMonth(item[dateKey], monthKey))
-    .forEach((item) => {
-      const key = `${item[dateKey]}|${Number(item.vendedor_id)}`;
-      byDay.set(key, roundMoney((byDay.get(key) || 0) + (Number(item[valueKey]) || 0)));
-    });
-
-  const days = Array.from({ length: getDaysInMonth(monthKey) }, (_, index) => {
-    const day = String(index + 1).padStart(2, "0");
-    const date = `${monthKey}-${day}`;
-    const parts = vendedores
-      .map((vendedor) => ({ vendedor, value: byDay.get(`${date}|${vendedor.id}`) || 0 }))
-      .filter((part) => part.value > 0);
-    return { date, label: `${day}/${monthKey.slice(5, 7)}`, parts, total: sumAmounts(parts, "value") };
-  });
-  const max = days.reduce((value, day) => Math.max(value, day.total), 0);
-  return { days, max, total: sumAmounts(days, "total") };
-}
-
-// Histórico mês a mês: para cada mês (mais recente primeiro), linhas por vendedor + total do mês.
-export function buildTikTokHistory(meses = [], linhas = [], vendedores = []) {
-  const vendedorById = new Map(vendedores.map((vendedor) => [vendedor.id, vendedor]));
-  return meses.map((mes) => {
-    const rows = linhas
-      .filter((linha) => linha.mes === mes)
-      .map((linha) => ({
-        ...linha,
-        vendedor: vendedorById.get(Number(linha.vendedor_id)) || { id: Number(linha.vendedor_id), nome: "Vendedor removido", cor: "#64748b" },
-      }))
-      .sort((left, right) => left.vendedor.id - right.vendedor.id);
-    const total = {
-      recebido: sumAmounts(rows, "recebido"),
-      comissao: sumAmounts(rows, "comissao"),
-      videos: rows.reduce((sum, row) => sum + (Number(row.videos) || 0), 0),
-      vendas: rows.reduce((sum, row) => sum + (Number(row.vendas) || 0), 0),
-    };
-    return { mes, rows, total };
-  });
 }
 
 // Vídeos/vendas digitados: vazio = 0; só inteiros >= 0 (qualquer outra coisa = NaN).

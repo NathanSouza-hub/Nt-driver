@@ -20,7 +20,7 @@ const DASHBOARD_TABS = [
 
 const REMINDER_WINDOW_DAYS = 7;
 const DAY_IN_MS = 86400000;
-const EMPTY_TIKTOK_DATA = { month: "", vendedores: [], registros: [], pagamentos: [], aReceber: [] };
+const EMPTY_TIKTOK_DATA = { month: "", vendedores: [], registros: [], pagamentos: [] };
 
 function getExpenseTypeLabel(label) {
   const labels = {
@@ -164,7 +164,7 @@ function DueReminderCard({ reminderItems, reminderError }) {
 }
 
 // Aba Dashboard: visão geral. Receitas = saldo da Uber (receitas − gastos) + Salário + TikTok (pagamentos recebidos).
-// Despesas = somente a página geral de Despesas (o gasto do TikTok fica no Resumo da aba TikTok).
+// Despesas = somente a página geral de Despesas. A comissão estimada do TikTok não entra (só os pagamentos recebidos).
 function OverviewTab({ reminderItems, reminderError, uberNet, salaryIncome, tiktokIncome, generalExpenseRows, sourceWarning }) {
   const totalIncome = roundMoney(uberNet + salaryIncome + tiktokIncome);
   const totalExpense = sumAmounts(generalExpenseRows);
