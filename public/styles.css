@@ -7288,3 +7288,440 @@ select {
     padding: 10px 16px 14px;
   }
 }
+
+/* TikTok > Lançamentos: planilha mensal (dias nas linhas, vendedores agrupados nas colunas).
+   Cabeçalho e linha "Total do mês" fixos na rolagem vertical; coluna "Dia" fixa na horizontal. */
+.tiktok-grid-panel {
+  --grid-line: rgba(100, 116, 139, 0.16);
+  --grid-group-line: rgba(37, 99, 235, 0.28);
+  --grid-blue: #2563eb;
+  --grid-blue-deep: #1d4ed8;
+  --grid-total-tint: rgba(37, 99, 235, 0.07);
+  --grid-row-alt: var(--surface-a);
+  --grid-head-h: 44px;
+}
+
+.dark .tiktok-grid-panel {
+  --grid-line: rgba(148, 163, 184, 0.12);
+  --grid-group-line: rgba(96, 165, 250, 0.3);
+  --grid-total-tint: rgba(96, 165, 250, 0.09);
+  --grid-row-alt: #192238;
+}
+
+/* Barra de edição (fica sempre no lugar, para a planilha não "pular"). */
+.tiktok-grid-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-height: 52px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--grid-line);
+  background: var(--panel);
+}
+
+.tiktok-grid-bar.is-active {
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.1), rgba(37, 99, 235, 0.03));
+  box-shadow: inset 3px 0 0 var(--grid-blue);
+}
+
+.tiktok-grid-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.tiktok-grid-hint kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--surface-b);
+  color: var(--text);
+  font: 600 0.74rem/1.4 inherit;
+}
+
+.tiktok-grid-bar-label {
+  color: var(--blue-soft);
+  font-size: 0.8rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tiktok-grid-bar-field {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+}
+
+.tiktok-grid-bar-field:focus {
+  outline: none;
+  border-color: var(--grid-blue);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+
+.tiktok-grid-bar-field.is-day {
+  width: 118px;
+}
+
+.tiktok-grid-bar-field.is-seller {
+  width: 170px;
+}
+
+.tiktok-grid-bar-field.is-obs {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.tiktok-grid-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.auth-submit.tiktok-small-btn.tiktok-grid-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+}
+
+/* Área de rolagem: horizontal quando há muitos vendedores, vertical com cabeçalho/rodapé fixos. */
+.tiktok-grid-scroll {
+  overflow: auto;
+  max-height: min(72vh, 860px);
+  overscroll-behavior: contain;
+  scroll-padding: calc(var(--grid-head-h) + 34px) 0 44px 92px;
+}
+
+.tiktok-grid {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tiktok-grid th,
+.tiktok-grid td {
+  padding: 0 10px;
+  height: 34px;
+  border-right: 1px solid var(--grid-line);
+  border-bottom: 1px solid var(--grid-line);
+  white-space: nowrap;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.tiktok-grid th:last-child,
+.tiktok-grid td:last-child {
+  border-right: 0;
+}
+
+.tiktok-grid .is-group-start {
+  border-left: 2px solid var(--grid-group-line);
+}
+
+.tiktok-grid .is-money {
+  min-width: 108px;
+  text-align: right;
+}
+
+/* Cabeçalho agrupado */
+.tiktok-grid thead th {
+  position: sticky;
+  z-index: 3;
+  background: var(--surface-b);
+}
+
+.tiktok-grid-groups th {
+  top: 0;
+  height: var(--grid-head-h);
+}
+
+.tiktok-grid-fields th {
+  top: var(--grid-head-h);
+  height: 32px;
+  min-width: 62px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border-bottom: 2px solid var(--grid-group-line);
+}
+
+.tiktok-grid-fields th.is-money {
+  text-align: right;
+}
+
+.tiktok-grid-seller {
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--seller-color) 12%, transparent), transparent),
+    var(--surface-b) !important;
+  box-shadow: inset 0 3px 0 var(--seller-color);
+}
+
+.tiktok-grid-seller-name {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.tiktok-grid-seller-name b {
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 800;
+}
+
+.tiktok-grid-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(100, 116, 139, 0.16);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.tiktok-grid-total-head,
+.tiktok-grid thead th.tiktok-grid-corner {
+  color: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: linear-gradient(135deg, var(--grid-blue-deep), var(--grid-blue)) !important;
+}
+
+.tiktok-grid-fields th.is-total {
+  color: var(--blue-soft);
+  background: linear-gradient(var(--grid-total-tint), var(--grid-total-tint)), var(--surface-b);
+}
+
+/* Coluna Dia fixa à esquerda */
+.tiktok-grid .tiktok-grid-day {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  min-width: 82px;
+  padding: 0 12px;
+  text-align: left;
+  border-right: 2px solid var(--grid-group-line);
+  background: var(--panel);
+}
+
+.tiktok-grid thead .tiktok-grid-corner {
+  z-index: 5;
+  text-align: left;
+}
+
+.tiktok-grid tbody .tiktok-grid-day b {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.tiktok-grid tbody .tiktok-grid-day small {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+/* Linhas: alternadas, fim de semana, hoje e dias com atividade */
+.tiktok-grid tbody tr:nth-child(even) td,
+.tiktok-grid tbody tr:nth-child(even) .tiktok-grid-day {
+  background-color: var(--grid-row-alt);
+}
+
+.tiktok-grid tbody tr.is-weekend .tiktok-grid-day small {
+  color: var(--blue-soft);
+  font-weight: 700;
+}
+
+.tiktok-grid tbody tr.has-activity .tiktok-grid-day {
+  box-shadow: inset 3px 0 0 var(--grid-blue);
+}
+
+.tiktok-grid tbody tr:not(.has-activity) .tiktok-grid-day b {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.tiktok-grid tbody tr.is-today .tiktok-grid-day b::after {
+  content: "hoje";
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--grid-blue);
+  color: #ffffff;
+  font-size: 0.64rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
+
+/* Cor opaca: a coluna Dia é fixa e não pode deixar ver as células que rolam por baixo. */
+.tiktok-grid tbody tr:hover td,
+.tiktok-grid tbody tr:hover .tiktok-grid-day {
+  background-color: color-mix(in srgb, #2563eb 6%, var(--panel));
+}
+
+/* Células */
+.tiktok-grid-cell {
+  position: relative;
+  color: var(--text);
+}
+
+.tiktok-grid-cell.is-clickable {
+  cursor: pointer;
+}
+
+.tiktok-grid tbody .tiktok-grid-cell.is-clickable:hover {
+  background-color: rgba(37, 99, 235, 0.12);
+}
+
+.tiktok-grid-cell.is-clickable:focus-visible {
+  outline: 2px solid var(--grid-blue);
+  outline-offset: -2px;
+}
+
+.tiktok-grid .tiktok-grid-dash {
+  color: var(--muted);
+  font-style: normal;
+  opacity: 0.45;
+}
+
+.tiktok-grid-obs {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--orange);
+}
+
+/* Grupo em edição: as três células viram campos */
+.tiktok-grid tbody td.is-editing {
+  padding: 0 3px;
+  background-color: rgba(37, 99, 235, 0.14) !important;
+}
+
+/* Largura fixa: com width 100% o input empurraria a coluna (tamanho intrínseco na tabela automática). */
+.tiktok-grid-input {
+  width: 52px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--grid-blue);
+  border-radius: 7px;
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tiktok-grid-input.is-money {
+  width: 92px;
+  text-align: right;
+}
+
+.tiktok-grid-input:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25);
+}
+
+/* Total do dia */
+.tiktok-grid tbody td.is-total {
+  font-weight: 700;
+  background-image: linear-gradient(var(--grid-total-tint), var(--grid-total-tint));
+}
+
+/* Total do mês: fixo no rodapé da rolagem */
+.tiktok-grid tfoot th,
+.tiktok-grid tfoot td {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  height: 42px;
+  color: #ffffff;
+  font-weight: 800;
+  border-right-color: rgba(255, 255, 255, 0.14);
+  border-bottom: 0;
+  background: linear-gradient(135deg, #1e3a8a, var(--grid-blue-deep));
+}
+
+.tiktok-grid tfoot .is-group-start {
+  border-left-color: rgba(255, 255, 255, 0.28);
+}
+
+.tiktok-grid tfoot .tiktok-grid-day {
+  z-index: 4;
+  font-size: 0.78rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border-right-color: rgba(255, 255, 255, 0.28);
+  background: #1e3a8a;
+}
+
+.tiktok-grid tfoot td.is-total {
+  background: linear-gradient(135deg, var(--grid-blue-deep), #3b82f6);
+}
+
+.tiktok-grid-panel > .tiktok-empty-cell {
+  margin: 0;
+}
+
+@media (max-width: 720px) {
+  .tiktok-grid-bar {
+    padding: 8px 12px;
+  }
+
+  .tiktok-grid-bar-field.is-day,
+  .tiktok-grid-bar-field.is-seller {
+    flex: 1 1 120px;
+    width: auto;
+  }
+
+  .tiktok-grid-bar-actions {
+    margin-left: 0;
+  }
+
+  .tiktok-grid-scroll {
+    max-height: 68vh;
+  }
+
+  .tiktok-grid {
+    font-size: 0.84rem;
+  }
+
+  .tiktok-grid th,
+  .tiktok-grid td {
+    padding: 0 7px;
+  }
+
+  .tiktok-grid .tiktok-grid-day {
+    min-width: 66px;
+    padding: 0 8px;
+  }
+
+  .tiktok-grid tbody .tiktok-grid-day small {
+    display: block;
+    margin: 0;
+    line-height: 1;
+  }
+}

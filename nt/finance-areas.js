@@ -142,6 +142,51 @@ export function getTikTokMonthTotals(rows = []) {
   };
 }
 
+// Planilha mensal de lançamentos: uma linha por dia do mês (inclusive dias vazios) e um grupo de colunas por vendedor.
+// Colunas = vendedores ativos + inativos/desconhecidos que têm lançamento no mês. Só soma registros reais do mês:
+// dias vazios ficam sem registro (nada é criado para preenchê-los).
+export function buildTikTokDailySheet(vendedores = [], registros = [], monthKey) {
+  const monthRegistros = registros.filter((item) => inMonth(item.data, monthKey));
+  const withRecords = new Set(monthRegistros.map((item) => Number(item.vendedor_id)));
+  const columns = vendedores.filter((vendedor) => vendedor.ativo || withRecords.has(vendedor.id));
+  const known = new Set(vendedores.map((vendedor) => vendedor.id));
+  withRecords.forEach((id) => {
+    if (!known.has(id)) columns.push({ id, nome: "Vendedor removido", cor: "#64748b", ativo: false });
+  });
+
+  const emptyTotal = () => ({ videos: 0, vendas: 0, comissao: 0 });
+  const addTo = (total, item) => {
+    total.videos += Number(item.videos_postados) || 0;
+    total.vendas += Number(item.vendas) || 0;
+    total.comissao = roundMoney(total.comissao + (Number(item.comissao_gerada) || 0));
+  };
+
+  const [year, month] = String(monthKey).split("-").map(Number);
+  const days = Array.from({ length: getDaysInMonth(monthKey) }, (_, index) => ({
+    day: index + 1,
+    date: `${monthKey}-${String(index + 1).padStart(2, "0")}`,
+    weekday: new Date(year, month - 1, index + 1).getDay(),
+    records: {},
+    total: emptyTotal(),
+    hasActivity: false,
+  }));
+  const sellerTotals = Object.fromEntries(columns.map((vendedor) => [vendedor.id, emptyTotal()]));
+  const monthTotal = emptyTotal();
+
+  monthRegistros.forEach((item) => {
+    const day = days[Number(String(item.data).slice(8, 10)) - 1];
+    if (!day) return;
+    const sellerId = Number(item.vendedor_id);
+    if (!day.records[sellerId]) day.records[sellerId] = item;
+    day.hasActivity = true;
+    addTo(day.total, item);
+    addTo(sellerTotals[sellerId], item);
+    addTo(monthTotal, item);
+  });
+
+  return { columns, days, sellerTotals, monthTotal };
+}
+
 // Vídeos/vendas digitados: vazio = 0; só inteiros >= 0 (qualquer outra coisa = NaN).
 export function parseIntegerInput(raw) {
   const text = String(raw ?? "").trim();
