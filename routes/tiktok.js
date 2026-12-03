@@ -4,9 +4,10 @@ const { requireAuth, requireActiveSubscription } = require('../middleware/auth')
 const { compareLegacyTotals } = require('../models/tiktok-migration');
 
 // Módulo TikTok Shop.
-//   Desempenho (tiktok_registros): vídeos, vendas e comissão gerada. NÃO é dinheiro, não entra no financeiro.
+//   Desempenho (tiktok_registros): vídeos, vendas e comissão ESTIMADA. NÃO é dinheiro, não entra no financeiro.
 //   Pagamentos (tiktok_pagamentos): o que caiu na conta. É a ÚNICA receita do TikTok no Dashboard.
-//   A receber = comissão gerada − pagamentos, calculado na hora (contando a partir do 1º dia com comissão lançada).
+// Os dois controles são independentes: pagamentos nunca são subtraídos da comissão estimada (não existe "a receber").
+// As colunas gasto/gasto_descricao continuam no banco (dados antigos preservados), mas não são mais lidas nem gravadas.
 const router = express.Router();
 
 router.use(requireAuth);
@@ -70,12 +71,6 @@ const getMonthRange = (monthKey) => {
   return { start: `${monthKey}-01`, end: `${monthKey}-${String(lastDay).padStart(2, '0')}` };
 };
 
-const shiftMonth = (monthKey, delta) => {
-  const [year, month] = monthKey.split('-').map(Number);
-  const date = new Date(year, month - 1 + delta, 1);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-};
-
 const dateText = (value) => String(value || '').slice(0, 10);
 
 const toVendedor = (row) => ({
@@ -86,7 +81,7 @@ const toVendedor = (row) => ({
   lancamentos: Number(row.lancamentos || 0)
 });
 
-const REGISTRO_COLUMNS = 'id, vendedor_id, data, videos_postados, vendas, comissao_gerada, gasto, gasto_descricao, obs';
+const REGISTRO_COLUMNS = 'id, vendedor_id, data, videos_postados, vendas, comissao_gerada, obs';
 const toRegistro = (row) => ({
   id: Number(row.id),
   vendedor_id: Number(row.vendedor_id),
@@ -94,8 +89,6 @@ const toRegistro = (row) => ({
   videos_postados: Number(row.videos_postados) || 0,
   vendas: Number(row.vendas) || 0,
   comissao_gerada: Number(row.comissao_gerada) || 0,
-  gasto: Number(row.gasto) || 0,
-  gasto_descricao: row.gasto_descricao || '',
   obs: row.obs || ''
 });
 
@@ -126,21 +119,18 @@ const parseRegistro = (body = {}) => {
     videos: parseCount(body.videos_postados),
     vendas: parseCount(body.vendas),
     comissao: parseMoney(body.comissao_gerada),
-    gasto: parseMoney(body.gasto),
-    gastoDescricao: cleanText(body.gasto_descricao, 120),
     obs: cleanText(body.obs, 300)
   };
 
   if (!vendedorId) return { error: 'Selecione o vendedor.' };
   if (!isValidDate(data)) return { error: 'Informe uma data válida.' };
-  if (Number.isNaN(value.videos)) return { error: 'Vídeos postados deve ser um número inteiro (0 ou mais).' };
+  if (Number.isNaN(value.videos)) return { error: 'Vídeos publicados deve ser um número inteiro (0 ou mais).' };
   if (Number.isNaN(value.vendas)) return { error: 'Vendas deve ser um número inteiro (0 ou mais).' };
-  if (Number.isNaN(value.comissao)) return { error: 'Informe uma comissão válida (0 ou mais).' };
-  if (Number.isNaN(value.gasto)) return { error: 'Informe um gasto válido (0 ou mais).' };
+  if (Number.isNaN(value.comissao)) return { error: 'Informe uma comissão estimada válida (0 ou mais).' };
   return { value };
 };
 
-const isEmptyRegistro = (item) => !item.videos && !item.vendas && !item.comissao && !item.gasto && !item.gastoDescricao && !item.obs;
+const DUPLICATE_REGISTRO = 'Já existe um lançamento deste vendedor nesse dia. Edite a linha existente.';
 
 const parsePagamento = (body = {}) => {
   const vendedorId = parseId(body.vendedor_id);
@@ -153,33 +143,7 @@ const parsePagamento = (body = {}) => {
   return { value: { vendedorId, data, valor, obs: cleanText(body.obs, 300) } };
 };
 
-// "A receber" por vendedor até a data final: comissão gerada − pagamentos recebidos,
-// contando só a partir do 1º dia com comissão lançada daquele vendedor
-// (pagamentos anteriores pertencem à época da planilha, quando a comissão não era registrada).
-const loadAReceber = async (userId, ate) => {
-  const rows = await db.all(
-    `WITH inicio AS (
-       SELECT vendedor_id, MIN(data) AS inicio, SUM(comissao_gerada) AS comissao
-       FROM tiktok_registros
-       WHERE user_id = $1 AND data <= $2 AND comissao_gerada > 0
-       GROUP BY vendedor_id
-     )
-     SELECT i.vendedor_id, i.inicio, i.comissao,
-       COALESCE((
-         SELECT SUM(p.valor) FROM tiktok_pagamentos p
-         WHERE p.user_id = $1 AND p.vendedor_id = i.vendedor_id AND p.data_recebimento >= i.inicio AND p.data_recebimento <= $2
-       ), 0) AS pago
-     FROM inicio i`,
-    [userId, ate]
-  );
-  return (rows || []).map((row) => {
-    const comissao = roundMoney(row.comissao || 0);
-    const pago = roundMoney(row.pago || 0);
-    return { vendedor_id: Number(row.vendedor_id), desde: dateText(row.inicio), comissao, pago, a_receber: roundMoney(comissao - pago) };
-  });
-};
-
-// Tudo de um mês: vendedores, registros de desempenho, pagamentos e "a receber" acumulado até o fim do mês.
+// Tudo de um mês: vendedores, registros de desempenho e pagamentos (sem nenhum saldo calculado entre eles).
 router.get('/mes/:mes', async (req, res) => {
   const mes = parseMonthKey(req.params.mes);
   if (!mes) return res.status(400).json({ error: 'Mês inválido.' });
@@ -187,7 +151,7 @@ router.get('/mes/:mes', async (req, res) => {
   const userId = req.session.userId;
 
   try {
-    const [vendedorRows, registroRows, pagamentoRows, aReceber] = await Promise.all([
+    const [vendedorRows, registroRows, pagamentoRows] = await Promise.all([
       db.all(`${VENDEDOR_SELECT} WHERE v.user_id = $1 ORDER BY v.id ASC`, [userId]),
       db.all(
         `SELECT ${REGISTRO_COLUMNS} FROM tiktok_registros
@@ -200,70 +164,17 @@ router.get('/mes/:mes', async (req, res) => {
          WHERE user_id = $1 AND data_recebimento >= $2 AND data_recebimento <= $3
          ORDER BY data_recebimento DESC, id DESC`,
         [userId, start, end]
-      ),
-      loadAReceber(userId, end)
+      )
     ]);
 
     return res.json({
       mes,
       vendedores: (vendedorRows || []).map(toVendedor),
       registros: (registroRows || []).map(toRegistro),
-      pagamentos: (pagamentoRows || []).map(toPagamento),
-      aReceber
+      pagamentos: (pagamentoRows || []).map(toPagamento)
     });
   } catch (error) {
     return res.status(500).json({ error: 'Falha ao carregar o TikTok.' });
-  }
-});
-
-// Histórico mês a mês (12 meses terminando no mês informado), por vendedor.
-router.get('/historico/:mes', async (req, res) => {
-  const mes = parseMonthKey(req.params.mes);
-  if (!mes) return res.status(400).json({ error: 'Mês inválido.' });
-  const start = `${shiftMonth(mes, -11)}-01`;
-  const { end } = getMonthRange(mes);
-  const userId = req.session.userId;
-
-  try {
-    const [registroRows, pagamentoRows] = await Promise.all([
-      db.all(
-        `SELECT vendedor_id, SUBSTR(CAST(data AS TEXT), 1, 7) AS mes,
-           SUM(videos_postados) AS videos, SUM(vendas) AS vendas, SUM(comissao_gerada) AS comissao, SUM(gasto) AS gasto
-         FROM tiktok_registros
-         WHERE user_id = $1 AND data >= $2 AND data <= $3
-         GROUP BY vendedor_id, SUBSTR(CAST(data AS TEXT), 1, 7)`,
-        [userId, start, end]
-      ),
-      db.all(
-        `SELECT vendedor_id, SUBSTR(CAST(data_recebimento AS TEXT), 1, 7) AS mes, SUM(valor) AS recebido
-         FROM tiktok_pagamentos
-         WHERE user_id = $1 AND data_recebimento >= $2 AND data_recebimento <= $3
-         GROUP BY vendedor_id, SUBSTR(CAST(data_recebimento AS TEXT), 1, 7)`,
-        [userId, start, end]
-      )
-    ]);
-
-    const linhas = new Map();
-    const ensure = (row) => {
-      const key = `${row.mes}|${row.vendedor_id}`;
-      if (!linhas.has(key)) {
-        linhas.set(key, { mes: row.mes, vendedor_id: Number(row.vendedor_id), recebido: 0, comissao: 0, gasto: 0, videos: 0, vendas: 0 });
-      }
-      return linhas.get(key);
-    };
-    (registroRows || []).forEach((row) => {
-      const item = ensure(row);
-      item.videos = Number(row.videos) || 0;
-      item.vendas = Number(row.vendas) || 0;
-      item.comissao = roundMoney(row.comissao || 0);
-      item.gasto = roundMoney(row.gasto || 0);
-    });
-    (pagamentoRows || []).forEach((row) => { ensure(row).recebido = roundMoney(row.recebido || 0); });
-
-    const meses = Array.from({ length: 12 }, (_, index) => shiftMonth(mes, -index));
-    return res.json({ meses, linhas: [...linhas.values()] });
-  } catch (error) {
-    return res.status(500).json({ error: 'Falha ao carregar o histórico do TikTok.' });
   }
 });
 
@@ -353,55 +264,34 @@ router.delete('/vendedores/:id', async (req, res) => {
 });
 
 // ---- Desempenho (registros) ----
-const upsertRegistro = (executor, userId, item) => executor.query(
-  `INSERT INTO tiktok_registros (user_id, vendedor_id, data, videos_postados, vendas, comissao_gerada, gasto, gasto_descricao, obs)
-   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-   ON CONFLICT (user_id, vendedor_id, data) DO UPDATE SET
-     videos_postados = EXCLUDED.videos_postados, vendas = EXCLUDED.vendas, comissao_gerada = EXCLUDED.comissao_gerada,
-     gasto = EXCLUDED.gasto, gasto_descricao = EXCLUDED.gasto_descricao, obs = EXCLUDED.obs, atualizado_em = NOW()`,
-  [userId, item.vendedorId, item.data, item.videos, item.vendas, item.comissao, item.gasto, item.gastoDescricao, item.obs]
-);
-
-// Salva o dia inteiro (uma linha por vendedor). Linha toda vazia remove o registro daquele vendedor no dia.
-router.put('/registros/dia', async (req, res) => {
-  const data = dateText(req.body?.data);
-  const itens = Array.isArray(req.body?.itens) ? req.body.itens : [];
-  if (!isValidDate(data)) return res.status(400).json({ error: 'Informe uma data válida.' });
-  if (!itens.length || itens.length > 50) return res.status(400).json({ error: 'Nenhum vendedor para salvar.' });
-
-  const parsed = [];
-  for (const raw of itens) {
-    const result = parseRegistro({ ...raw, data });
-    if (result.error) return res.status(400).json({ error: result.error });
-    parsed.push(result.value);
-  }
+// Uma linha = um vendedor em um dia (UNIQUE user_id, vendedor_id, data). Linha repetida não é duplicada: retorna 409.
+router.post('/registros', async (req, res) => {
+  const parsed = parseRegistro(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const item = parsed.value;
   const userId = req.session.userId;
 
   try {
-    const owned = await db.all('SELECT id FROM tiktok_vendedores WHERE user_id = $1', [userId]);
-    const ownedIds = new Set((owned || []).map((row) => Number(row.id)));
-    if (parsed.some((item) => !ownedIds.has(item.vendedorId))) return res.status(404).json({ error: 'Vendedor não encontrado.' });
-
-    await db.withTransaction(async (client) => {
-      for (const item of parsed) {
-        if (isEmptyRegistro(item)) {
-          await client.query('DELETE FROM tiktok_registros WHERE user_id = $1 AND vendedor_id = $2 AND data = $3', [userId, item.vendedorId, data]);
-        } else {
-          await upsertRegistro(client, userId, item);
-        }
-      }
-    });
-
-    const rows = await db.all(
-      `SELECT ${REGISTRO_COLUMNS} FROM tiktok_registros WHERE user_id = $1 AND data = $2 ORDER BY vendedor_id`,
-      [userId, data]
+    if (!(await findVendedor(userId, item.vendedorId))) return res.status(404).json({ error: 'Vendedor não encontrado.' });
+    const existing = await db.get(
+      'SELECT id FROM tiktok_registros WHERE user_id = $1 AND vendedor_id = $2 AND data = $3',
+      [userId, item.vendedorId, item.data]
     );
-    return res.json({ data, registros: (rows || []).map(toRegistro) });
+    if (existing) return res.status(409).json({ error: DUPLICATE_REGISTRO, id: Number(existing.id) });
+    const row = await db.get(
+      `INSERT INTO tiktok_registros (user_id, vendedor_id, data, videos_postados, vendas, comissao_gerada, obs)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING ${REGISTRO_COLUMNS}`,
+      [userId, item.vendedorId, item.data, item.videos, item.vendas, item.comissao, item.obs]
+    );
+    return res.status(201).json(toRegistro(row));
   } catch (error) {
-    return res.status(500).json({ error: 'Falha ao salvar o desempenho do dia.' });
+    if (error.code === '23505' || /UNIQUE/i.test(error.message || '')) return res.status(409).json({ error: DUPLICATE_REGISTRO });
+    return res.status(500).json({ error: 'Falha ao salvar o lançamento.' });
   }
 });
 
+// Edição não toca em gasto/gasto_descricao: valores antigos ficam preservados no banco.
 router.put('/registros/:id', async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Registro inválido.' });
@@ -414,15 +304,15 @@ router.put('/registros/:id', async (req, res) => {
     if (!(await findVendedor(userId, item.vendedorId))) return res.status(404).json({ error: 'Vendedor não encontrado.' });
     const row = await db.get(
       `UPDATE tiktok_registros SET vendedor_id = $1, data = $2, videos_postados = $3, vendas = $4, comissao_gerada = $5,
-         gasto = $6, gasto_descricao = $7, obs = $8, atualizado_em = NOW()
-       WHERE id = $9 AND user_id = $10
+         obs = $6, atualizado_em = NOW()
+       WHERE id = $7 AND user_id = $8
        RETURNING ${REGISTRO_COLUMNS}`,
-      [item.vendedorId, item.data, item.videos, item.vendas, item.comissao, item.gasto, item.gastoDescricao, item.obs, id, userId]
+      [item.vendedorId, item.data, item.videos, item.vendas, item.comissao, item.obs, id, userId]
     );
     if (!row) return res.status(404).json({ error: 'Registro não encontrado.' });
     return res.json(toRegistro(row));
   } catch (error) {
-    if (error.code === '23505') return res.status(409).json({ error: 'Já existe um registro deste vendedor nesse dia.' });
+    if (error.code === '23505' || /UNIQUE/i.test(error.message || '')) return res.status(409).json({ error: DUPLICATE_REGISTRO });
     return res.status(500).json({ error: 'Falha ao atualizar o registro.' });
   }
 });

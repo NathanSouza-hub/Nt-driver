@@ -56,74 +56,74 @@ const call = async (method, url, body, user = users.a) => {
     headers: { "Content-Type": "application/json", "x-user": String(user) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  return { status: res.status, body: await res.json() };
+  return { status: res.status, body: await res.json().catch(() => null) };
 };
 
-test("fluxo completo: vendedores, desempenho (upsert), pagamentos, a receber e histórico", async () => {
+test("fluxo completo: vendedores, lançamento por linha, pagamentos e mês", async () => {
   const laura = (await call("POST", "/vendedores", { nome: "Laura", cor: "#16a34a" })).body;
   const isa = (await call("POST", "/vendedores", { nome: "Isabella", cor: "#ea580c" })).body;
   assert.equal(laura.ativo, true);
 
-  // Pagamento antigo (antes de existir comissão registrada) não entra no "a receber" (regra 3-a).
-  assert.equal((await call("POST", "/pagamentos", { vendedor_id: laura.id, data_recebimento: "2026-11-05", valor: "40,10" })).status, 201);
-
-  // Dia 10/11: Laura com dados, Isabella vazia (não cria registro).
-  let dia = await call("PUT", "/registros/dia", {
-    data: "2026-11-10",
-    itens: [
-      { vendedor_id: laura.id, videos_postados: "3", vendas: "2", comissao_gerada: "25,50", gasto: "", obs: "teste" },
-      { vendedor_id: isa.id, videos_postados: "", vendas: "", comissao_gerada: "", gasto: "" },
-    ],
+  // + Adicionar: uma linha = um vendedor em um dia.
+  const novo = await call("POST", "/registros", {
+    data: "2026-11-10", vendedor_id: laura.id, videos_postados: "3", vendas: "2", comissao_gerada: "25,50", obs: "teste",
   });
-  assert.equal(dia.status, 200);
-  assert.equal(dia.body.registros.length, 1);
+  assert.equal(novo.status, 201);
+  assert.deepEqual(
+    { ...novo.body, id: 0 },
+    { id: 0, vendedor_id: laura.id, data: "2026-11-10", videos_postados: 3, vendas: 2, comissao_gerada: 25.5, obs: "teste" }
+  );
+  assert.equal("gasto" in novo.body, false, "gasto não faz mais parte do lançamento");
 
-  // Mesmo dia de novo = atualiza (upsert), não duplica.
-  dia = await call("PUT", "/registros/dia", {
-    data: "2026-11-10",
-    itens: [
-      { vendedor_id: laura.id, videos_postados: 4, vendas: 3, comissao_gerada: 30, gasto: "1,50", gasto_descricao: "Google Flow" },
-      { vendedor_id: isa.id, videos_postados: 1, vendas: 1, comissao_gerada: 10 },
-    ],
-  });
-  assert.equal(dia.body.registros.length, 2);
-  assert.equal(dia.body.registros.find((r) => r.vendedor_id === laura.id).comissao_gerada, 30);
+  // Mesmo vendedor no mesmo dia não duplica.
+  const repetido = await call("POST", "/registros", { data: "2026-11-10", vendedor_id: laura.id, vendas: 1 });
+  assert.equal(repetido.status, 409);
+  assert.equal(repetido.body.id, novo.body.id);
 
+  const daIsa = (await call("POST", "/registros", { data: "2026-11-10", vendedor_id: isa.id, videos_postados: 1, vendas: 1, comissao_gerada: 10 })).body;
+  await call("POST", "/pagamentos", { vendedor_id: laura.id, data_recebimento: "2026-11-05", valor: "40,10" });
   await call("POST", "/pagamentos", { vendedor_id: laura.id, data_recebimento: "2026-11-18", valor: 20, obs: "quarta" });
 
   const mes = (await call("GET", "/mes/2026-11")).body;
+  assert.deepEqual(Object.keys(mes).sort(), ["mes", "pagamentos", "registros", "vendedores"], "sem a receber / saldo");
   assert.equal(mes.registros.length, 2);
-  assert.equal(mes.pagamentos.length, 2);
   assert.deepEqual(mes.pagamentos.map((p) => p.data_recebimento), ["2026-11-18", "2026-11-05"]);
-  const aReceberLaura = mes.aReceber.find((item) => item.vendedor_id === laura.id);
-  assert.deepEqual(aReceberLaura, { vendedor_id: laura.id, desde: "2026-11-10", comissao: 30, pago: 20, a_receber: 10 });
+  // Recebido (60,10) maior que a comissão (25,50): a comissão continua 25,50.
+  assert.equal(mes.registros.find((r) => r.vendedor_id === laura.id).comissao_gerada, 25.5);
   assert.equal(mes.vendedores.find((v) => v.id === laura.id).lancamentos, 3);
+  assert.equal((await call("GET", "/historico/2026-11")).status, 404);
 
-  const historico = (await call("GET", "/historico/2026-12")).body;
-  assert.equal(historico.meses.length, 12);
-  assert.equal(historico.meses[0], "2026-12");
-  const novLaura = historico.linhas.find((l) => l.mes === "2026-11" && l.vendedor_id === laura.id);
-  assert.deepEqual(novLaura, { mes: "2026-11", vendedor_id: laura.id, recebido: 60.1, comissao: 30, gasto: 1.5, videos: 4, vendas: 3 });
-
-  // Editar e excluir registro e pagamento.
-  const registro = mes.registros.find((r) => r.vendedor_id === isa.id);
-  const editado = await call("PUT", `/registros/${registro.id}`, { ...registro, vendas: 5 });
-  assert.equal(editado.body.vendas, 5);
-  assert.equal((await call("PUT", `/registros/${registro.id}`, { ...registro, vendedor_id: laura.id })).status, 409);
-  assert.equal((await call("DELETE", `/registros/${registro.id}`)).body.deleted, 1);
+  // Editar e excluir lançamento e pagamento.
+  const editado = await call("PUT", `/registros/${daIsa.id}`, { ...daIsa, vendas: 5, obs: "corrigido" });
+  assert.deepEqual([editado.body.vendas, editado.body.obs], [5, "corrigido"]);
+  assert.equal((await call("PUT", `/registros/${daIsa.id}`, { ...daIsa, vendedor_id: laura.id })).status, 409);
+  assert.equal((await call("DELETE", `/registros/${daIsa.id}`)).body.deleted, 1);
   const pagamento = mes.pagamentos[0];
   assert.equal((await call("PUT", `/pagamentos/${pagamento.id}`, { ...pagamento, valor: "21,00" })).body.valor, 21);
   assert.equal((await call("DELETE", `/pagamentos/${pagamento.id}`)).body.deleted, 1);
 });
 
+test("gasto antigo gravado no banco é preservado ao editar o lançamento", async () => {
+  const v = (await call("POST", "/vendedores", { nome: "Com gasto antigo" })).body;
+  const antigo = await db.get(
+    `INSERT INTO tiktok_registros (user_id, vendedor_id, data, videos_postados, vendas, comissao_gerada, gasto, gasto_descricao)
+     VALUES ($1, $2, '2026-10-01', 1, 1, 5, 3.5, 'Google Flow') RETURNING id`,
+    [users.a, v.id]
+  );
+  const editado = await call("PUT", `/registros/${antigo.id}`, { data: "2026-10-01", vendedor_id: v.id, videos_postados: 2, vendas: 2, comissao_gerada: 6 });
+  assert.equal(editado.status, 200);
+  const row = await db.get("SELECT gasto, gasto_descricao, comissao_gerada FROM tiktok_registros WHERE id = $1", [antigo.id]);
+  assert.deepEqual([Number(row.gasto), row.gasto_descricao, Number(row.comissao_gerada)], [3.5, "Google Flow", 6]);
+});
+
 test("validações: negativos, inteiros, datas inexistentes e valor zero", async () => {
   const v = (await call("POST", "/vendedores", { nome: "Validação" })).body;
-  const dia = (item) => call("PUT", "/registros/dia", { data: "2026-11-11", itens: [{ vendedor_id: v.id, ...item }] });
-  assert.equal((await dia({ videos_postados: "-1" })).status, 400);
-  assert.equal((await dia({ vendas: "1.5" })).status, 400);
-  assert.equal((await dia({ comissao_gerada: "-3" })).status, 400);
-  assert.equal((await dia({ gasto: -1 })).status, 400);
-  assert.equal((await call("PUT", "/registros/dia", { data: "2026-02-31", itens: [{ vendedor_id: v.id, vendas: 1 }] })).status, 400);
+  const linha = (item) => call("POST", "/registros", { data: "2026-11-11", vendedor_id: v.id, ...item });
+  assert.equal((await linha({ videos_postados: "-1" })).status, 400);
+  assert.equal((await linha({ vendas: "1.5" })).status, 400);
+  assert.equal((await linha({ comissao_gerada: "-3" })).status, 400);
+  assert.equal((await linha({ data: "2026-02-31", vendas: 1 })).status, 400);
+  assert.equal((await linha({ vendedor_id: null })).status, 400);
   assert.equal((await call("POST", "/pagamentos", { vendedor_id: v.id, data_recebimento: "2026-11-11", valor: 0 })).status, 400);
   assert.equal((await call("POST", "/pagamentos", { vendedor_id: v.id, data_recebimento: "2026-11-11", valor: "-5" })).status, 400);
   assert.equal((await call("POST", "/vendedores", { nome: "X", cor: "red" })).status, 400);
